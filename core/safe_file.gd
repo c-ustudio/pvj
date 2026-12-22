@@ -188,11 +188,10 @@ static func _commit(path: String, text: String) -> String:
 	_sync(tmp)
 	# Not read in this run: look before making it the .bak, so a damaged file
 	# never pushes out the good copy and is never written over.
-	_mx.lock()
-	var known: bool = _good.has(path)
-	_mx.unlock()
-	if not known:
+	if not _is_good(path):
 		_settle(ConfigFile.new(), path, false)
+		if FileAccess.file_exists(path) and not _is_good(path):
+			return "a damaged file is in the way and can't be moved"
 	# A copy, not a rename: `path` is then never missing, not even for a moment.
 	if FileAccess.file_exists(path):
 		err = DirAccess.copy_absolute(path, path + BAK)
@@ -226,6 +225,7 @@ static func _settle(cfg: ConfigFile, path: String, use_tmp: bool = true) -> Erro
 			DirAccess.rename_absolute(path + TMP, path)
 		cfg.clear()
 	var lost := false      # something was here, and no longer reads
+	var stuck := false     # … and can't be moved: then nothing may be written there
 	for p: String in [path, path + BAK]:
 		if not FileAccess.file_exists(p):
 			continue
@@ -233,14 +233,17 @@ static func _settle(cfg: ConfigFile, path: String, use_tmp: bool = true) -> Erro
 		var text: Variant = _read(p)
 		if text != null and _parse(cfg, path, str(text)) == OK:
 			if p != path:
-				DirAccess.copy_absolute(p, path)   # the .bak stays the .bak
+				if not stuck:
+					DirAccess.copy_absolute(p, path)   # the .bak stays the .bak
 				_note("%s FILE WAS %s — LAST GOOD COPY RESTORED" % [_name(path), "DAMAGED" if lost else "MISSING"])
 			_mx.lock()
-			_good[path] = true
+			if not stuck:
+				_good[path] = true
 			_mx.unlock()
 			return OK
 		lost = true
-		_set_aside(p)
+		if not _set_aside(p):
+			stuck = true
 	cfg.clear()
 	if not lost:
 		return ERR_FILE_NOT_FOUND
@@ -248,12 +251,20 @@ static func _settle(cfg: ConfigFile, path: String, use_tmp: bool = true) -> Erro
 	return ERR_FILE_CORRUPT
 
 
-static func _set_aside(path: String) -> void:
+static func _is_good(path: String) -> bool:
+	_mx.lock()
+	var good: bool = _good.has(path)
+	_mx.unlock()
+	return good
+
+
+static func _set_aside(path: String) -> bool:
 	var to := "%s.damaged-%d" % [path, int(Time.get_unix_time_from_system())]
 	while FileAccess.file_exists(to):
 		to += "x"
 	var err := DirAccess.rename_absolute(path, to)
 	push_warning("[save] %s can't be read; kept as %s (%s)" % [path, to.get_file(), error_string(err)])
+	return err == OK
 
 
 ## The text, or null for what no save ever leaves behind: an empty file, one

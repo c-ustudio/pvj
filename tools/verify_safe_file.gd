@@ -13,6 +13,7 @@ extends SceneTree
 ##   7. Background saves: a queued one is what a load sees; the newest wins.
 ##   8. A write that can't happen keeps the old file, says so once, retries.
 ##   9. A save with no load before it never makes a damaged file the .bak.
+##      Nor does one that can't be moved aside (held open, on Windows).
 ##  10. Sequences: round trip, both directions with ResourceSaver/Loader, and
 ##      a script inside a .tres never runs.
 ##  11. remove() and adopt().
@@ -227,6 +228,23 @@ func _run() -> void:
 	SafeFileS.save_cfg(_cfg(1), p, true)
 	_ok(_v(p) == 1 and _damaged(p).size() == 1 and not FileAccess.file_exists(p + ".bak"),
 		"a save with no load first sets a damaged file aside, never as the .bak")
+	_drain_notices()
+	p = DIR.path_join("held/warp.cfg")
+	SafeFileS.save_cfg(_cfg(1), p, true)
+	SafeFileS.save_cfg(_cfg(2), p, true)
+	SafeFileS._good.erase(p)             # as after a restart
+	_put(p, "[warp\n".to_utf8_buffer())
+	var hold := FileAccess.open(p, FileAccess.READ)
+	_ok(_v(p) == 1, "a damaged file that can't be moved: the .bak is loaded all the same")
+	SafeFileS.save_cfg(_cfg(3), p, true)
+	hold.close()
+	var held := _bytes(p) == "[warp\n".to_utf8_buffer()
+	for f in _damaged(p):
+		held = held or _bytes(f) == "[warp\n".to_utf8_buffer()
+	_ok(held, "… and a save leaves the damaged bytes alone", str(_damaged(p)))
+	_ok(_v(p) == 3, "… while the new state is kept until it can be written")
+	SafeFileS.flush()
+	_ok(_v(p) == 3 and SafeFileS._queue.is_empty() and _damaged(p).size() == 1, "… which it is, once the file lets go")
 	_drain_notices()
 
 	# 10
