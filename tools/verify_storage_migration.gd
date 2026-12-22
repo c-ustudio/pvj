@@ -36,6 +36,7 @@ extends SceneTree
 
 const CLIPS := "user://clips"
 const SUB := "_vsm_sub"
+const SafeFileS := preload("res://core/safe_file.gd")
 
 var _fails: int = 0
 var _checks: int = 0
@@ -175,10 +176,13 @@ func _check_curation_kept() -> void:
 	_write(lib.path_join("b.mp4"))
 	_st.scan(lib)                                   # resolve() reads the last scan
 	# Playlist merge (Storage.keep_unresolved).
+	var was_missing: bool = _st._clips_missing
+	_st._clips_missing = true   # it only merges while missing clips are expected back
 	var merged: PackedStringArray = _st.keep_unresolved(lib, PackedStringArray(["b.mp4", "a.mp4"]),
 		PackedStringArray(["gone.mp4", "a.mp4", "b.mp4", "removed.mp4"]), PackedStringArray(["removed.mp4"]))
 	_ok(merged == PackedStringArray(["b.mp4", "a.mp4", "gone.mp4"]),
 		"the playlist keeps a missing clip's key and drops the REMOVEd one", str(merged))
+	_st._clips_missing = was_missing
 
 	# Masks: the real RegionCompositor + RegionEditor, regions.cfg put back after.
 	var save_path: String = RegionEditor.SAVE_PATH
@@ -206,7 +210,7 @@ func _check_curation_kept() -> void:
 		"(setup) the load resolves what is here: a 2-clip list, no clip on mask 2", str(comp.get_clip_list(0)))
 	ed._save()
 	var back := ConfigFile.new()
-	back.load(save_path)
+	SafeFileS.load_cfg(back, save_path)
 	_ok(back.get_value("region_0", "clips") == PackedStringArray(["a.mp4", "gone.mp4", "b.mp4"])
 		and back.get_value("region_0", "clip") == "a.mp4",
 		"an untouched mask is written back exactly as stored", str(back.get_value("region_0", "clips")))
@@ -214,17 +218,18 @@ func _check_curation_kept() -> void:
 		str(back.get_value("region_1", "clip")))
 	comp.remove_from_list(0, lib.path_join("b.mp4"))
 	ed._save()
-	back.load(save_path)
+	SafeFileS.load_cfg(back, save_path)
 	_ok(back.get_value("region_0", "clips") == PackedStringArray(["a.mp4", "gone.mp4"]),
 		"an edited list keeps the edit, and the missing key at its end", str(back.get_value("region_0", "clips")))
 	ed.queue_free()
 	comp.queue_free()
+	SafeFileS.flush()
 	if had:
 		var f := FileAccess.open(save_path, FileAccess.WRITE)
 		f.store_buffer(keep)
 		f.close()
 	else:
-		DirAccess.remove_absolute(save_path)
+		SafeFileS.remove(save_path)
 	await process_frame
 
 
@@ -403,4 +408,4 @@ func _check_restore_stage() -> void:
 			fa.store_buffer(keep[f])
 			fa.close()
 		else:
-			DirAccess.remove_absolute("user://" + f)
+			SafeFileS.remove("user://" + f)

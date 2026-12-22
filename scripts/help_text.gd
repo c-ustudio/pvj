@@ -23,7 +23,7 @@ const CARDS := {
 	"NAV/FX": ["FX", "The effect on the picture and its settings. One effect at a time; OFF is the plain clip. The cell shows which is on."],
 	"NAV/SRC": ["SRC", "What the deck plays: your clips (VIDEO) or the phone's camera live (CAMERA). Tap to switch. Clips fetched from Google Drive are in the library and play as VIDEO."],
 	"NAV/TAP": ["TAP", "Tap the beat four or more times to set the tempo. Everything tempo-locked (BEAT FLIP on GRID, the sequencer's slot clock, BEAT in the mod matrix) follows it. The dot pulses on every sound the mic hears."],
-	"NAV/WRP": ["WRP — WARP", "Fit the picture to the surface: drag the four corners, or a mesh for a bent one. CAM in there sets the corners from the phone's camera. Save a slot to keep it; slot 1 loads at start."],
+	"NAV/WRP": ["WRP — WARP", "Fit the picture to the surface: drag the four corners, or a mesh for a bent one. CAM in there sets the corners from the phone's camera. It is kept as you leave it; SAVE puts it in one of six slots, to go back to later."],
 	"NAV/MSK": ["MSK — MASKS", "Cut the picture into regions with their own clips, effects and warps, or lay an image mask over it. This is the mapping tool for a wall with things on it."],
 	"NAV/LIB": ["LIB — LIBRARY", "Your clips and where they come from, the output (projector, LED panel, recording), the video link to another phone, and image masks."],
 	"NAV/PERF": ["PERF — PERFORM", "The gig screen: the clip queue and the crossfader, nothing else. A three-finger tap anywhere gets you in and out."],

@@ -23,6 +23,9 @@ extends MeshInstance2D
 ## fill_rect(), set_corner() and `corners`. Mesh UVs are NORMALIZED, so nothing
 ## needs re-pointing when a source viewport resizes (see pipeline._apply_quality).
 
+## Any change to the global warp, whoever made it (pipeline autosaves on it).
+signal changed
+
 # Re-exported so existing callers keep saying QuadWarp.MIN_GRID / MAX_GRID.
 const RENDER_TARGET := WarpSurface.RENDER_TARGET
 const MIN_GRID := WarpSurface.MIN_GRID
@@ -157,3 +160,10 @@ func _rebuild() -> void:
 		_mesh = ArrayMesh.new()
 		mesh = _mesh
 	surface.build_into(_mesh)
+	changed.emit()
+
+
+## The output basis changed size: the same warp on the new one.
+func rescale(from: Vector2, to: Vector2) -> void:
+	surface.refit(Rect2(Vector2.ZERO, from), Rect2(Vector2.ZERO, to))
+	_rebuild()

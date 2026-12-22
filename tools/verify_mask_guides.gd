@@ -14,6 +14,7 @@ extends SceneTree
 ##   6. MASK SETS: a saved set brings the mapping back exactly.
 
 const OUT := Vector2(1920, 1080)
+const SafeFileS := preload("res://core/safe_file.gd")
 
 var _fails: int = 0
 var _checks: int = 0
@@ -90,7 +91,7 @@ func _run() -> void:
 	_ok(ed.projector_guides != was and guides.visible == ed.projector_guides and ed.active,
 		"the GUIDES cell hides the guides with the editor still open")
 	var cfg := ConfigFile.new()
-	cfg.load(RegionEditor.SAVE_PATH)
+	SafeFileS.load_cfg(cfg, RegionEditor.SAVE_PATH)
 	_ok(bool(cfg.get_value("guides", "projector", was)) == ed.projector_guides, "the choice is saved")
 	ed._toggle_guides()   # leave the desktop's regions.cfg as it was found
 	guides._process(0.0)
@@ -119,12 +120,13 @@ func _run() -> void:
 	_ok(after.size() == before.size() and worst < 0.01, "the mask comes back where it was saved",
 		"worst %.4f px" % worst)
 	_ok(not ed.load_set(0) and comp.region_count() == 1, "a slot that does not exist loads nothing")
+	SafeFileS.flush()   # saves are queued: let them land before the file goes back
 	if had:
 		var f := FileAccess.open(ed._set_path(slot), FileAccess.WRITE)
 		f.store_buffer(keep)
 		f.close()
 	else:
-		DirAccess.remove_absolute(ed._set_path(slot))
+		SafeFileS.remove(ed._set_path(slot))
 
 	ed.set_active(false)
 	guides._process(0.0)

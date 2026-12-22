@@ -114,9 +114,19 @@ var _manual_intensity: float = 1.0
 
 # --- Settings persistence (user://settings.cfg) ---------------------------
 const SETTINGS_PATH := "user://settings.cfg"
-var _settings_dirty: bool = false
+const SafeFileS := preload("res://core/safe_file.gd")
+var _settings_clock := SaveClock.new(5.0)   ## see _autosave
+var _warp_clock := SaveClock.new()
+var _masks_clock := SaveClock.new()
+var _settings_dirty: bool:              ## set it on every change worth keeping
+	get:
+		return _settings_clock.waiting
+	set(on):
+		if on:
+			_settings_clock.touch()
+		else:
+			_settings_clock.take()
 var _thumbs_prewarmed: bool = false     ## one-shot guard for the Step-2 thumb pre-warm
-var _settings_accum: float = 0.0
 var _saved_clip_index: int = 0
 var _saved_clip_key: String = ""     ## [deck] clip_key — wins over the index when it resolves
 
@@ -818,6 +828,9 @@ var _ascii_mode: int = 0          ## 0 Brightness · 1 Binary 0/1 · 2 Random ·
 var _ascii_text: String = "LOVE"  ## used in Custom-text mode
 var _ascii_spacing: float = 1.0   ## glyph size within its cell (1.0 = tight grid)
 var _ascii_mode_buttons: Array[Button] = []
+## Values of the sliders that only write a uniform (_add_shader_slider), kept
+## across effect changes and restarts: {effect name: {uniform: value}}.
+var _fx_params: Dictionary = {}
 var _ascii_text_edit: LineEdit = null   ## FX ▸ ASCII's TEXT field while it is built (OSC keeps it in step)
 # Glitch CHARACTER tunables — the flavour `intensity` acts on, not the modulated
 # value. Held as members (the ASCII pattern) rather than written straight to the
@@ -1091,7 +1104,10 @@ var _lane_b := SeqLane.new()
 var _strip_lane: int = 0             ## which lane the strip (and grid arming) edits
 var _lane_b_model_loaded := false    ## sequence_b.tres loaded once, lazily
 var _saved_lane_b_armed := false     ## [seq] restore — applied at the end of _ready
-var _saved_lane_b_auto := false      ## restored with armed, so the pattern resumes
+var _saved_lane_b_auto := false      ## restored too, so the pattern resumes
+var _saved_lane_b_clip_key := ""     ## the clip deck B opens on when it is first armed
+var _saved_lane_a_index := -1        ## the lanes' slots, set once their sequences are loaded
+var _saved_lane_b_index := -1
 var _lane_b_arm_toggle: CheckButton = null    ## panel rows mirror state set elsewhere
 var _lane_b_auto_toggle: CheckButton = null
 # Dual-phone B deck (DUAL_PHONE_B_DECK_SPEC): what feeds lane B's face.
@@ -1378,12 +1394,9 @@ func _ready() -> void:
 	_apply_source()        # route the restored clip source (and start the camera if saved)
 	get_viewport().size_changed.connect(_on_resize)
 
-	# Restore a saved warp (slot 1) once the viewport size is valid.
-	_warp.call_deferred("load_slot", 1)
-
-	# Restore saved mask regions (deferred so normalized points map to real px),
-	# then route the output through the compositor if any exist.
-	_region_editor.call_deferred("load_saved")
+	# Restore the warp and the mask regions (deferred so normalized points map to
+	# real px), then route the output through the compositor if any exist.
+	call_deferred("_restore_mapping")
 	call_deferred("_refresh_region_routing")
 	call_deferred("_refresh_nav_values")
 
@@ -1452,11 +1465,24 @@ func _ready() -> void:
 		get_tree().create_timer(_s4_delay).timeout.connect(_start_s4)
 	if _saved_lane_b_armed:
 		_set_lane_b_armed(true)
-		# Auto restores WITH armed — otherwise the session comes back blending
-		# a frozen deck B over the set until the performer notices.
-		if _saved_lane_b_auto:
-			_set_lane_b_auto(true)
+	# Auto restores WITH armed — otherwise the session comes back blending
+	# a frozen deck B over the set until the performer notices.
+	if _saved_lane_b_auto:
+		_ensure_lane_b_model()
+		_lane_b.index = clampi(_saved_lane_b_index, -1, _lane_b.sequence.size() - 1)
+		_set_lane_b_auto(true)
 	BootTiming.mark("pipeline ready")
+
+
+## The warp and the masks as they were left. Their autosave starts only here, so
+## nothing before the restore can be saved over them.
+func _restore_mapping() -> void:
+	if not _warp.load_live(quad_warp):
+		_warp.load_slot(1)   # saved by a version without the live warp
+	_region_editor.load_saved()
+	quad_warp.changed.connect(_warp_clock.touch)
+	_warp.slot_changed.connect(func(_s: int) -> void: _warp_clock.touch())
+	_region_comp.changed.connect(_masks_clock.touch)
 
 
 func _snap_bps(beats: int) -> int:
@@ -1477,6 +1503,7 @@ func _process(delta: float) -> void:
 		_refresh_output_texture()
 
 	_rec_poll(delta)
+	_show_save_notice(delta)
 
 	# PERFORMANCE: this runs at 60 Hz behind live video decode, so everything here
 	# is change-gated — a write only happens when the value actually moved. The
@@ -1583,7 +1610,7 @@ func _process(delta: float) -> void:
 	_tick_xfade(delta)         # XF2 fade animation; returns on the first line while idle
 	_drive_playback_speed()
 	_update_seq_playhead()
-	_flush_settings(delta)
+	_autosave(delta)
 
 
 # Drive the sequence strip's playhead (Step 7) — only while auto-advance is on and
@@ -2995,7 +3022,7 @@ func _push_perf_lane_b() -> void:
 ## connected unconditionally — link or not). Lane B on a stream routes to that
 ## stream's instrument instead: the same N4 law as the sequence strip's LOAD.
 func _on_perf_slot(lane: int, slot: int) -> void:
-	if not FileAccess.file_exists(_slot_path(slot)):
+	if not SafeFileS.exists(_slot_path(slot)):
 		_perf_strip.flash("SLOT %d EMPTY" % slot)
 		return
 	if lane == 1:
@@ -3149,22 +3176,24 @@ func _on_texture_output_ready(surface_w: int, surface_h: int) -> void:
 		th = roundi(tw / aspect)
 	var target := Vector2i(tw, th)
 	if output_world.size != target:
-		# Non-16:9 display: the preset-normalization basis changes with the
-		# output size — same wrinkle as the pre-S13 configs. Warn, don't solve
-		# (spec S14 decision); on the 16:9 BenQ this branch never runs.
+		# Non-16:9 display (on the 16:9 BenQ this branch never runs): the warp
+		# and the masks are in output px, so they are carried over to the new
+		# size — the same picture a save and a load would give. They used to be
+		# reset, which the autosave would now make permanent.
+		var was := _output_size()
 		output_world.size = target
 		_output_px = Vector2(target)
 		if _mask_world != null:
 			_mask_world.size = target   # mask space is LOCKED to the output basis
 		if _mix_world != null:
 			_mix_world.size = target    # the mix bus follows the same basis
-		# reset_all, not fill_rect: this branch already discards the warp and
-		# tells the user to re-save, and a mesh's offsets are in OUTPUT px —
-		# carrying them across a basis change would deform against a new scale.
-		quad_warp.reset_all(_output_size())
+		quad_warp.rescale(was, _output_size())
+		_region_comp.rescale(was, _output_size())
+		_warp.on_output_resized()
+		_region_editor.on_output_resized()
 		_refresh_output_source()   # re-point the warp at the resized source
-		push_warning("[hdmi] output basis changed to %dx%d — re-save warp/mask slots" % [tw, th])
-		_flash_status("OUTPUT %dx%d — RE-SAVE WARP/MASK SLOTS" % [tw, th])
+		push_warning("[hdmi] output basis changed to %dx%d — warp and masks rescaled" % [tw, th])
+		_flash_status("OUTPUT %dx%d — CHECK THE WARP AND MASKS" % [tw, th])
 	print("[hdmi] LINK NEGOTIATED: surface %dx%d, OutputWorld %dx%d" %
 		[surface_w, surface_h, output_world.size.x, output_world.size.y])
 	_update_idle_output()
@@ -3175,6 +3204,7 @@ func _on_texture_output_lost() -> void:
 	# Kotlin already stopped blitting; nothing to tear down here. The hotplug
 	# listener rebuilds on replug and ready fires again.
 	print("[hdmi] texture output lost (unplug/background)")
+	_save_all(false)
 	_flash_status("HDMI OUTPUT LOST")
 
 
@@ -5774,6 +5804,9 @@ func _apply_effect_params() -> void:
 		# the slots themselves are pushed EVERY FRAME by _push_crowd_uniforms —
 		# this path only runs on an effect/param change, and a crowd that only
 		# moved when a slider did would be a very odd instrument.
+	var kept: Dictionary = _fx_params.get(str(_effects[_effect_index].name), {})
+	for u: String in kept:
+		mat.set_shader_parameter(u, float(kept[u]))
 
 
 ## Per-slot data into the ONE array uniform (§13.5). x arrives from the tracker
@@ -6837,12 +6870,12 @@ func _rebuild_fx_settings() -> void:
 # ASCII-specific settings: density, spacing, glyph mode, custom text, quality.
 func _build_ascii_settings() -> void:
 	_add_slider_row("Density", 40.0, 240.0, 4.0, _ascii_columns, "",
-		func(v: float): _ascii_columns = v; _set_ascii_param("columns", v))
+		func(v: float): _ascii_columns = v; _set_ascii_param("columns", v); _settings_dirty = true)
 	# SPACING: glyph size within its cell. 1.0 = the original tight grid, >1.0
 	# opens black gaps between characters, <1.0 crowds them together. Writes the
 	# uniform live — no rebuild.
 	_add_slider_row("Spacing", 0.0, 2.0, 0.05, _ascii_spacing, "",
-		func(v: float): _ascii_spacing = v; _set_ascii_param("spacing", v))
+		func(v: float): _ascii_spacing = v; _set_ascii_param("spacing", v); _settings_dirty = true)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	for i in ASCII_MODE_NAMES.size():
@@ -6957,6 +6990,7 @@ func _set_ascii_mode(m: int) -> void:
 	_ascii_mode = clampi(m, 0, ASCII_MODE_NAMES.size() - 1)
 	_set_ascii_param("mode", _ascii_mode)
 	_update_ascii_mode_buttons()
+	_settings_dirty = true
 	_flash_status("ASCII: %s" % ASCII_MODE_NAMES[_ascii_mode].to_upper())
 
 
@@ -7382,10 +7416,18 @@ func _update_displace_pattern_buttons() -> void:
 
 
 # A slider that writes directly to a uniform on the active ShaderSlot material.
+# The value lives in _fx_params: the material is new on every effect change, and
+# the mod matrix writes its own values into it. `value` = the default.
 func _add_shader_slider(uniform: String, minv: float, maxv: float, step: float,
 		value: float, suffix: String) -> void:
-	_add_slider_row(uniform.capitalize(), minv, maxv, step, value, suffix,
+	var fx := str(_effects[_effect_index].name)
+	var kept: Dictionary = _fx_params.get(fx, {})
+	_add_slider_row(uniform.capitalize(), minv, maxv, step, float(kept.get(uniform, value)), suffix,
 		func(v: float):
+			if not _fx_params.has(fx):
+				_fx_params[fx] = {}
+			_fx_params[fx][uniform] = v
+			_settings_dirty = true
 			var mat := shader_slot.get_shader_material()
 			if mat != null:
 				mat.set_shader_parameter(uniform, v))
@@ -7408,10 +7450,10 @@ func _build_mode_panel() -> void:
 	# Sequential/BPM uses the TAP button + BPM label on the bar.
 	# LFO sweep time (seconds for one full ping-pong), BPM-independent.
 	_add_slider_row("LFO sec/clip", 0.05, 4.0, 0.05, _lfo_sec_per_clip, " s",
-		func(v: float): _lfo_sec_per_clip = v)
+		func(v: float): _lfo_sec_per_clip = v; _settings_dirty = true)
 	# Random dwell between switches (0 = instant hard cut).
 	_add_slider_row("Random rate", 0.0, 4.0, 0.05, _random_interval_sec, " s",
-		func(v: float): _random_interval_sec = v)
+		func(v: float): _random_interval_sec = v; _settings_dirty = true)
 	_add_toggle_row("Audio-switch on", _audio_switch_enabled,
 		func(on: bool):
 			_audio_switch_enabled = on
@@ -8251,18 +8293,15 @@ func _on_calib_closed(applied: bool) -> void:
 	_calib_pattern.visible = false
 	_calib_return_source()
 	_calib_prev_source = -1
-	# Back into the warp editor, where the result can be hand-tuned and — the
-	# part that matters — SAVED: like DONE there, the calibration wrote no slot.
+	# Back into the warp editor, where the result can be hand-tuned.
 	_warp.set_active(true)
 	if applied:
 		print("[calib] keystone applied: corners %s" % [quad_warp.corners])
-		# DONE wrote no slot (the warp editor's rule), and an unsaved keystone is
-		# gone at the next start — which the first user found out by losing one.
-		# So ask, naming the slot. Slot 1 is the one loaded at start.
+		# The keystone is kept like any warp (autosave), but DONE wrote no slot
+		# (the warp editor's rule), and the next drag changes it. So offer one,
+		# naming it.
 		var slot := _warp.current_slot()
-		var body := "SAVE IT TO WARP SLOT %d? UNSAVED, IT IS GONE WHEN THE APP RESTARTS." % slot
-		if slot != 1:
-			body += " (SLOT 1 IS THE ONE LOADED AT START.)"
+		var body := "IT IS ON NOW AND STAYS FOR THE NEXT START. SAVE IT TO WARP SLOT %d TOO, TO COME BACK TO IT LATER?" % slot
 		var dlg := M8Dialog.confirm(_chrome_layer, "KEEP THIS KEYSTONE", body, "SAVE SLOT %d" % slot,
 			func() -> void:
 				_warp.save_slot(slot)
@@ -8488,6 +8527,10 @@ func _ensure_lane_b() -> void:
 	# first (clip_engine.gd:83).
 	_clip_engine_b = ClipEngine.new()
 	_clip_engine_b.start_index = 1   # open on a different clip than deck A
+	_clip_engine_b.clips_ready.connect(func(_n: int) -> void:   # …or on the saved one
+		var i := _index_of_key(_clip_engine_b, _saved_lane_b_clip_key)
+		if i >= 0:
+			_clip_engine_b.start_index = i)
 	output_world.add_child(_clip_engine_b)
 	output_world.move_child(_clip_engine_b, _mix_world.get_index())
 	_clip_engine_b.active_texture_changed.connect(_on_lane_b_texture_changed)
@@ -8513,6 +8556,7 @@ func _ensure_lane_b() -> void:
 ## alone. The two rings are independent because both decks play at once.
 func _on_lane_b_clip_changed(clip_name: String, index: int, _count: int) -> void:
 	_osc_out_lane_b_clip = clip_name   # /pvj/out/lane_b/clip echo, grid or no grid
+	_settings_dirty = true   # remember deck B's clip, as deck A's
 	if _clip_grid == null or _clip_engine_b == null:
 		return
 	if index < 0 or index >= _clip_engine_b.clips.size():
@@ -8528,10 +8572,9 @@ func _ensure_lane_b_model() -> void:
 	if _lane_b_model_loaded:
 		return
 	_lane_b_model_loaded = true
-	if FileAccess.file_exists(SEQUENCE_B_PATH):
-		var res := ResourceLoader.load(SEQUENCE_B_PATH) as Sequence
-		if res != null:
-			_lane_b.sequence = res
+	var res := Sequence.load_file(SEQUENCE_B_PATH)
+	if res != null:
+		_lane_b.sequence = res
 	_lane_b.sequence.changed.connect(_save_sequence_b)
 	_lane_b.sequence.changed.connect(_push_grid_decks)   # the B badges follow the pattern
 	_lane_b.sequence.changed.connect(func() -> void:
@@ -8952,7 +8995,8 @@ func _set_lane_b_auto(on: bool) -> void:
 
 
 func _save_sequence_b() -> void:
-	ResourceSaver.save(_lane_b.sequence, SEQUENCE_B_PATH)
+	_lane_b.sequence.save_file(SEQUENCE_B_PATH)
+	_settings_dirty = true
 
 
 ## A lane skipped a cut (cue not warm). Make it VISIBLE — silent skipping at a
@@ -9612,7 +9656,8 @@ func _on_copy_finished(res: Dictionary) -> void:
 func _ask_restart(body: String, title: String = "COPIED INTO PVJ") -> void:
 	var dlg := M8Dialog.confirm(_chrome_layer, title, body + "\n\nRESTART NOW stops the deck.",
 		"RESTART NOW", func() -> void:
-			_save_settings()
+			_settings_dirty = true
+			_save_all()
 			print("[storage] restart for the new library")
 			OS.set_restart_on_exit(true)
 			get_tree().quit(),
@@ -9761,7 +9806,8 @@ func _remove_folder(folder: String) -> void:
 ## SAVE SETUP…: sequences, slots, masks, warp, calibration and settings into one
 ## zip (no clips) — what survives an uninstall (§E2).
 func _save_setup() -> void:
-	_save_settings()   # the zip carries what is on screen now
+	_settings_dirty = true
+	_save_all()   # the zip carries what is on screen now
 	if not Storage.save_setup():
 		_flash_status("SETUP NEEDS THE ANDROID BUILD")
 
@@ -10508,14 +10554,14 @@ func _remove_clip_file(id: String, path: String) -> void:
 ## clips that left on purpose (REMOVE, a removed folder).
 func _save_playlist_order(drop: PackedStringArray = PackedStringArray()) -> void:
 	var cfg := ConfigFile.new()
-	cfg.load(PLAYLIST_PATH)   # keep "live"; a missing file is fine
+	SafeFileS.load_cfg(cfg, PLAYLIST_PATH)   # keep "live"; a missing file is fine
 	var names: PackedStringArray = []
 	for p: String in clip_engine.clips:
 		names.append(Storage.rel(p))   # relative keys, as _load_playlist_order expects
 	names = Storage.keep_unresolved(clip_engine.clips_dir, names,
 		cfg.get_value("playlist", "order", PackedStringArray()), drop)
 	cfg.set_value("playlist", "order", names)
-	cfg.save(PLAYLIST_PATH)
+	SafeFileS.save_cfg(cfg, PLAYLIST_PATH)
 
 
 # Persist the live subset to playlist.cfg.
@@ -10529,7 +10575,7 @@ func _save_playlist_order(drop: PackedStringArray = PackedStringArray()) -> void
 # Missing clips keep their keys (the merge in _save_playlist_order).
 func _save_playlist_live(drop: PackedStringArray = PackedStringArray()) -> void:
 	var cfg := ConfigFile.new()
-	cfg.load(PLAYLIST_PATH)   # keep "order"; a missing file is fine (stays empty)
+	SafeFileS.load_cfg(cfg, PLAYLIST_PATH)   # keep "order"; a missing file is fine (stays empty)
 	if clip_engine.live_set.is_empty():
 		# Nothing parked. The ABSENCE of the key is what means "all live" to
 		# _load_playlist_order, so this must erase rather than write an empty list.
@@ -10543,7 +10589,7 @@ func _save_playlist_live(drop: PackedStringArray = PackedStringArray()) -> void:
 		names = Storage.keep_unresolved(clip_engine.clips_dir, names,
 			cfg.get_value("playlist", "live", PackedStringArray()), drop)
 		cfg.set_value("playlist", "live", names)
-	cfg.save(PLAYLIST_PATH)
+	SafeFileS.save_cfg(cfg, PLAYLIST_PATH)
 
 
 # Grid long-press starts a grab (Step 6): float a proxy that follows the finger,
@@ -10695,6 +10741,7 @@ func _on_seq_auto_toggled(enabled: bool) -> void:
 ## (N4) — extracted verbatim from the strip handler.
 func _set_lane_a_auto(enabled: bool) -> void:
 	_lane_a.auto = enabled
+	_settings_dirty = true
 	_lane_a.beat_count = 0
 	# Who drives just changed, so the warm clip is wrong either way: arming means the
 	# back decoder holds the PLAYLIST's next instead of the sequence's, disarming means
@@ -10799,10 +10846,11 @@ func _on_seq_slot_selected(index: int) -> void:
 # --- Sequence persistence (Step 5; SessionStore takes this over later) ----
 
 func _load_sequence() -> void:
-	if FileAccess.file_exists(SEQUENCE_PATH):
-		var res := ResourceLoader.load(SEQUENCE_PATH) as Sequence
-		if res != null:
-			_lane_a.sequence = res
+	var res := Sequence.load_file(SEQUENCE_PATH)
+	if res != null:
+		_lane_a.sequence = res
+	# Lane A's AUTO comes back on (_load_settings) and goes on from its slot.
+	_lane_a.index = clampi(_saved_lane_a_index, -1, _lane_a.sequence.size() - 1)
 	# Persist on every model change (append/insert/move/remove/shuffle) — the model
 	# only mutates on discrete edits, never per drag-frame, so this is a cheap write.
 	_lane_a.sequence.changed.connect(_save_sequence)
@@ -10816,7 +10864,8 @@ func _load_sequence() -> void:
 
 
 func _save_sequence() -> void:
-	ResourceSaver.save(_lane_a.sequence, SEQUENCE_PATH)
+	_lane_a.sequence.save_file(SEQUENCE_PATH)
+	_settings_dirty = true   # an edit moves the lane's slot too
 
 
 # The arrangement was edited. Only matters while the sequence is driving — otherwise
@@ -10841,14 +10890,9 @@ func _refresh_slot_labels() -> void:
 	var labels := PackedStringArray()
 	var exists: Array[bool] = []
 	for n: int in range(1, SEQ_SLOT_COUNT + 1):
-		var p := _slot_path(n)
-		var lbl := ""
-		var has := FileAccess.file_exists(p)
-		if has:
-			var res := ResourceLoader.load(p) as Sequence
-			lbl = res.label if res != null else ""
-		labels.append(lbl)
-		exists.append(has)
+		var res := Sequence.load_file(_slot_path(n))
+		labels.append(res.label if res != null else "")
+		exists.append(res != null)
 	if _seq_strip != null:
 		_seq_strip.set_slot_labels(labels)
 	# PerfStrip reads the SAME bank: A3 and B3 load one saved pattern into two
@@ -10860,14 +10904,10 @@ func _refresh_slot_labels() -> void:
 # Save the CURRENT arrangement to a numbered slot, as an independent snapshot (a
 # duplicate, so the slot's label doesn't leak onto the live working sequence).
 func _on_seq_save_slot(slot: int, label: String) -> void:
-	DirAccess.make_dir_recursive_absolute(SEQUENCES_DIR)
 	var snap := Sequence.new()
 	snap.entries = _lane_for_strip().sequence.entries.duplicate()
 	snap.label = label
-	var err := ResourceSaver.save(snap, _slot_path(slot))
-	if err != OK:
-		_seq_strip.flash("SLOT %d SAVE FAILED" % slot)
-		return
+	snap.save_file(_slot_path(slot))   # a save that fails says so (_show_save_notice)
 	_refresh_slot_labels()
 	var suffix := " · %s" % label.to_upper() if label != "" else ""
 	_seq_strip.flash("SAVED SLOT %d%s" % [slot, suffix])
@@ -10883,10 +10923,7 @@ func _on_seq_load_menu() -> void:
 	var rows: Array = []
 	var armed := _seq_strip.current_slot()
 	for n: int in range(1, SEQ_SLOT_COUNT + 1):
-		var p := _slot_path(n)
-		var res: Sequence = null
-		if FileAccess.file_exists(p):
-			res = ResourceLoader.load(p, "", ResourceLoader.CACHE_MODE_IGNORE) as Sequence
+		var res := Sequence.load_file(_slot_path(n))
 		var mark := "▶ " if n == armed else "  "
 		if res == null:
 			rows.append({"text": "%s%d   EMPTY" % [mark, n], "enabled": false, "marked": n == armed})
@@ -10924,15 +10961,10 @@ func _on_seq_load_slot(slot: int) -> void:
 ## and a remote seq verb (N4) share this path. Strip touches are guarded: a
 ## remote ask can land before the strip has ever been built.
 func _load_seq_slot_into(L: SeqLane, slot: int, force: bool = false) -> void:
-	var p := _slot_path(slot)
-	if not FileAccess.file_exists(p):
-		if _seq_strip != null:
-			_seq_strip.flash("SLOT %d EMPTY" % slot)
-		return
-	var res := ResourceLoader.load(p, "", ResourceLoader.CACHE_MODE_IGNORE) as Sequence
+	var res := Sequence.load_file(_slot_path(slot))
 	if res == null:
 		if _seq_strip != null:
-			_seq_strip.flash("SLOT %d UNREADABLE" % slot)
+			_seq_strip.flash("SLOT %d EMPTY" % slot)
 		return
 	# Skip entries whose id no longer resolves to a present clip.
 	var kept: Array[String] = []
@@ -10980,13 +11012,13 @@ func _load_seq_slot_into(L: SeqLane, slot: int, force: bool = false) -> void:
 # mid-set can't wipe an arrangement. Empty slot = nothing to do.
 func _on_seq_clear_slot(slot: int) -> void:
 	var p := _slot_path(slot)
-	if not FileAccess.file_exists(p):
+	if not SafeFileS.exists(p):
 		_seq_strip.flash("SLOT %d EMPTY" % slot)
 		return
 	var dlg := M8Dialog.confirm(_chrome_layer, "CLEAR SLOT %d" % slot,
 		"Delete the saved arrangement in slot %d? The working sequence is untouched." % slot,
 		"DELETE", func() -> void:
-			DirAccess.remove_absolute(p)
+			SafeFileS.remove(p)
 			_refresh_slot_labels()   # clears the stale label from the field
 			_seq_strip.flash("CLEARED SLOT %d" % slot),
 		M8Dialog.M8_RED)
@@ -11052,7 +11084,7 @@ func _on_local_clip_imported(local_path: String) -> void:
 # name from an older save is resolved into a sub-folder too) onto the engine.
 func _load_playlist_order() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(PLAYLIST_PATH) != OK:
+	if SafeFileS.load_cfg(cfg, PLAYLIST_PATH) != OK:
 		return
 	var names: PackedStringArray = cfg.get_value("playlist", "order", PackedStringArray())
 	if not names.is_empty():
@@ -11275,6 +11307,7 @@ var _splash_tween: Tween = null
 
 func _build_splash() -> void:
 	var layer := CanvasLayer.new()
+	_splash_layer = layer
 	layer.layer = 128                       # above all other UI
 	add_child(layer)
 
@@ -11462,12 +11495,23 @@ func _on_clips_ready(count: int) -> void:
 	_load_playlist_order()   # restore saved play order before the first clip plays
 	# ClipEngine plays start_index right after this signal: point it at the saved
 	# clip by key when that clip is here (the index is the fallback).
-	if _saved_clip_key != "":
-		var p := Storage.resolve(clip_engine.clips_dir, _saved_clip_key)
-		var i := clip_engine.clips.find(p) if p != "" else -1
-		if i >= 0:
-			clip_engine.start_index = i
+	var i := _index_of_key(clip_engine, _saved_clip_key)
+	if i >= 0:
+		clip_engine.start_index = i
 	_flash_status("%d CLIP(S) LOADED" % count)
+
+
+## Where a saved clip key sits in an engine's list now; -1 = not here.
+func _index_of_key(engine: ClipEngine, key: String) -> int:
+	var p := Storage.resolve(engine.clips_dir, key) if key != "" else ""
+	return engine.clips.find(p) if p != "" else -1
+
+
+## The key of the clip an engine is on; "" = no engine, or no clip yet.
+func _key_of_clip(engine: ClipEngine) -> String:
+	if engine == null or engine.current_index < 0 or engine.current_index >= engine.clips.size():
+		return ""
+	return Storage.rel(engine.clips[engine.current_index])
 
 
 func _on_clip_changed(clip_name: String, index: int, count: int) -> void:
@@ -11499,7 +11543,7 @@ func _push_clip_to_hdmi(index: int) -> void:
 
 
 # On resume, re-assert the HDMI clip (the Presentation may have been torn down).
-# On pause/close, flush settings immediately so nothing is lost when backgrounded.
+# On pause/close, save everything immediately so nothing is lost when backgrounded.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_RESUMED:
 		# Files copied in while PVJ was in the background (a file manager, a
@@ -11514,9 +11558,7 @@ func _notification(what: int) -> void:
 		if _tex_output_active:
 			_send_output_texture()
 	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
-		if _settings_dirty:
-			_settings_dirty = false
-			_save_settings()
+		_save_all()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		_on_back_requested()
 
@@ -11620,33 +11662,96 @@ func _topmost_overlay() -> Control:
 
 # --- Settings persistence (user://settings.cfg) --------------------------
 
-func _flush_settings(delta: float) -> void:
-	# Debounced write: coalesce rapid changes (e.g. auto clip switching) to ≤1/1.5 s.
-	if not _settings_dirty:
-		return
-	_settings_accum += delta
-	if _settings_accum >= 1.5:
-		_settings_accum = 0.0
-		_settings_dirty = false
-		_save_settings()
+## When a file is due for its autosave: QUIET seconds after the last change, or
+## `max_wait` after the first one, for changes that never stop (clips that
+## switch by themselves).
+class SaveClock:
+	const QUIET := 2.0
+	var waiting := false   ## a change is not saved yet
+	var _max_wait: float
+	var _quiet := 0.0
+	var _age := 0.0
+
+	func _init(max_wait: float = INF) -> void:
+		_max_wait = max_wait
+
+	func touch() -> void:
+		if not waiting:
+			_age = 0.0
+		waiting = true
+		_quiet = 0.0
+
+	## Once a frame: true when it is time to save.
+	func due(delta: float) -> bool:
+		_quiet += delta
+		_age += delta
+		return waiting and (_quiet >= QUIET or _age >= _max_wait) and take()
+
+	## The change is being saved now. False = there was none.
+	func take() -> bool:
+		var was := waiting
+		waiting = false
+		return was
 
 
-func _save_settings() -> void:
+## The autosave. Each file has its own clock, and one is saved per frame: the
+## text is built here on the main thread, SafeFile writes it on a worker.
+func _autosave(delta: float) -> void:
+	var t0 := Time.get_ticks_usec()
+	if _settings_clock.due(delta):
+		_save_settings(false)
+		_log_autosave("settings", t0)
+	elif _warp_clock.due(delta):
+		_warp.save_live(quad_warp)
+		_log_autosave("warp", t0)
+	elif _masks_clock.due(delta):
+		_region_editor.autosave()
+		_log_autosave("masks", t0)
+
+
+## What an autosave cost the frame it was built in.
+func _log_autosave(what: String, t0: int) -> void:
+	if OS.is_debug_build():
+		print("[perf] autosave %s: %.1f ms on the main thread" % [what, (Time.get_ticks_usec() - t0) / 1000.0])
+
+
+## Whatever is not saved yet, now. `wait` = on disk when this returns: Android
+## may freeze or kill the app right after a pause.
+func _save_all(wait: bool = true) -> void:
+	if _settings_clock.take():
+		_save_settings(false)
+	if _warp_clock.take():
+		_warp.save_live(quad_warp)
+	if _masks_clock.take():
+		_region_editor.autosave()
+	_mask_overlay.save_pending()
+	if wait:
+		SafeFileS.flush()
+
+
+func _save_settings(wait: bool = true) -> void:
 	var cfg := ConfigFile.new()
 	# LOAD FIRST, then overwrite. A fresh ConfigFile writes ONLY the keys below,
 	# so every key this function doesn't know about is dropped on the next save —
 	# which is how settings.cfg has been clobbered before. The error is ignored on
-	# purpose: first run has no file, and an unreadable one must not block the
-	# save. Every key set below is overwritten anyway, so nothing stale survives.
-	cfg.load(SETTINGS_PATH)
+	# purpose: first run has no file, and an unreadable one is set aside, not
+	# written over (SafeFile). Every key set below is overwritten anyway.
+	SafeFileS.load_cfg(cfg, SETTINGS_PATH)
 	cfg.set_value("deck", "mode", _mode)
 	cfg.set_value("deck", "bpm", BeatClock.bpm)
 	cfg.set_value("deck", "effect", _effect_index)
 	cfg.set_value("deck", "clip", clip_engine.current_index)
 	# The playing clip by KEY too: an index names another clip as soon as the
 	# library changes (an import, a clip still missing). Boot prefers the key.
-	if clip_engine.current_index >= 0 and clip_engine.current_index < clip_engine.clips.size():
-		cfg.set_value("deck", "clip_key", Storage.rel(clip_engine.clips[clip_engine.current_index]))
+	if _key_of_clip(clip_engine) != "":
+		cfg.set_value("deck", "clip_key", _key_of_clip(clip_engine))
+	cfg.set_value("deck", "lfo_sec", _lfo_sec_per_clip)
+	cfg.set_value("deck", "random_sec", _random_interval_sec)
+	cfg.set_value("ascii", "columns", _ascii_columns)
+	cfg.set_value("ascii", "spacing", _ascii_spacing)
+	cfg.set_value("ascii", "mode", _ascii_mode)
+	cfg.set_value("ascii", "text", _ascii_text)
+	cfg.set_value("fx", "params", _fx_params)
 	cfg.set_value("deck", "audio_switch", _audio_switch_enabled)
 	cfg.set_value("deck", "audio_sens", _audio_sensitivity)
 	cfg.set_value("deck", "audio_gain", _audio_gain)
@@ -11707,6 +11812,13 @@ func _save_settings() -> void:
 	cfg.set_value("seq", "lane_b_bps", _lane_b.beats_per_slot)
 	cfg.set_value("seq", "lane_b_armed", _lane_b_armed)
 	cfg.set_value("seq", "lane_b_auto", _lane_b.auto)
+	cfg.set_value("seq", "lane_a_auto", _lane_a.auto)
+	cfg.set_value("seq", "lane_a_index", _lane_a.index)
+	# Deck B's own state only once it has been built: until then what the file
+	# says is still what the first arm opens on.
+	if _key_of_clip(_clip_engine_b) != "":
+		cfg.set_value("seq", "lane_b_clip_key", _key_of_clip(_clip_engine_b))
+		cfg.set_value("seq", "lane_b_index", _lane_b.index)
 	cfg.set_value("seq", "lane_b_bar_offset", _lane_b.bar_offset)
 	cfg.set_value("seq", "lane_b_source", _lane_b_source)
 	cfg.set_value("seq", "xfade", _xfade)
@@ -11760,12 +11872,28 @@ func _save_settings() -> void:
 	cfg.set_value("slitscan", "span", _slitscan_span)
 	cfg.set_value("solarize", "mode", _solarize_mode)
 	cfg.set_value("solarize", "threshold", _solarize_threshold)
-	cfg.save(SETTINGS_PATH)
+	SafeFileS.save_cfg(cfg, SETTINGS_PATH, wait)
+
+
+## A file that came back damaged, or a save that failed (SafeFile): one line
+## each on the deck, once the splash is gone.
+func _show_save_notice(delta: float) -> void:
+	_notice_wait -= delta
+	if _notice_wait > 0.0 or is_instance_valid(_splash_layer):
+		return
+	var line: String = SafeFileS.take_notice()
+	if line != "":
+		_notice_wait = NOTICE_SECS
+		_flash_status(line, NOTICE_SECS)
+
+const NOTICE_SECS := 5.0
+var _notice_wait := 0.0
+var _splash_layer: CanvasLayer = null
 
 
 func _load_settings() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(SETTINGS_PATH) != OK:
+	if SafeFileS.load_cfg(cfg, SETTINGS_PATH) != OK:
 		return   # first run — keep defaults
 	_mode = clampi(int(cfg.get_value("deck", "mode", _mode)), 0, MODE_NAMES.size() - 1)
 	BeatClock.set_bpm(float(cfg.get_value("deck", "bpm", BeatClock.bpm)))   # setter clamps
@@ -11964,6 +12092,21 @@ func _load_settings() -> void:
 		0, XFADE_LFO_BARS.size() - 1)
 	_saved_lane_b_armed = bool(cfg.get_value("seq", "lane_b_armed", false))
 	_saved_lane_b_auto = bool(cfg.get_value("seq", "lane_b_auto", false))
+	_saved_lane_b_clip_key = str(cfg.get_value("seq", "lane_b_clip_key", ""))
+	_saved_lane_b_index = int(cfg.get_value("seq", "lane_b_index", -1))
+	_lane_a.auto = bool(cfg.get_value("seq", "lane_a_auto", false))
+	_saved_lane_a_index = int(cfg.get_value("seq", "lane_a_index", -1))
+	_lfo_sec_per_clip = clampf(float(cfg.get_value("deck", "lfo_sec", _lfo_sec_per_clip)), 0.05, 4.0)
+	_random_interval_sec = clampf(float(cfg.get_value("deck", "random_sec", _random_interval_sec)), 0.0, 4.0)
+	_ascii_columns = clampf(float(cfg.get_value("ascii", "columns", _ascii_columns)), 40.0, 240.0)
+	_ascii_spacing = clampf(float(cfg.get_value("ascii", "spacing", _ascii_spacing)), 0.0, 2.0)
+	_ascii_mode = clampi(int(cfg.get_value("ascii", "mode", _ascii_mode)), 0, ASCII_MODE_NAMES.size() - 1)
+	_ascii_text = str(cfg.get_value("ascii", "text", _ascii_text)).left(ASCII_TEXT_MAX)
+	var fx: Variant = cfg.get_value("fx", "params", {})
+	if fx is Dictionary:
+		for effect: Variant in fx:
+			if fx[effect] is Dictionary:
+				_fx_params[str(effect)] = fx[effect]
 	# THE MERGE PATH: every default here is the seed _mod_init_defaults() just
 	# wrote, so a settings.cfg predating the matrix (no [mod] section at all)
 	# leaves the deck on the legacy drive with slot 0 already reproducing it.
@@ -12088,11 +12231,11 @@ func _on_clip_failed(path: String) -> void:
 	_flash_status("CAN'T PLAY %s — SKIPPED" % path.get_file().get_basename().to_upper())
 
 
-func _flash_status(text: String) -> void:
+func _flash_status(text: String, secs: float = 2.5) -> void:
 	status.visible = true
 	status.text = text   # callers pass UPPERCASE; filenames keep their own case
 	_status_token += 1
 	var token := _status_token
-	await get_tree().create_timer(2.5).timeout
+	await get_tree().create_timer(secs).timeout
 	if token == _status_token:
 		status.visible = false

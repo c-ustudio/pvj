@@ -24,6 +24,7 @@ const OscInputS := preload("res://scripts/osc_input.gd")
 const PORT := 9123
 const CFG := "user://settings.cfg"
 const CFG_BAK := "user://settings.cfg.verify_osc_settings.bak"
+const SafeFileS := preload("res://core/safe_file.gd")
 
 var _fails: int = 0
 var _checks: int = 0
@@ -152,7 +153,7 @@ func _run() -> void:
 	# 7. persistence
 	main._save_settings()
 	var cfg := ConfigFile.new()
-	_ok(cfg.load(CFG) == OK, "settings.cfg written")
+	_ok(SafeFileS.load_cfg(cfg, CFG) == OK, "settings.cfg written")
 	_ok(cfg.get_value("osc", "out_enabled", false) == true
 		and cfg.get_value("osc", "out_targets", "") == "127.0.0.1:%d" % PORT
 		and int(cfg.get_value("osc", "out_rate_hz", 0)) == 60, "[osc] out_enabled / out_targets / out_rate_hz persisted",
@@ -172,7 +173,7 @@ func _run() -> void:
 		DirAccess.copy_absolute(CFG_BAK, CFG)
 		DirAccess.remove_absolute(CFG_BAK)
 	else:
-		DirAccess.remove_absolute(CFG)
+		SafeFileS.remove(CFG)
 	print("verify_osc_settings: %d checks, %d failed" % [_checks, _fails])
 	quit(1 if _fails > 0 else 0)
 

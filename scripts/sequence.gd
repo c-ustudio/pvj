@@ -10,6 +10,8 @@ extends Resource
 ## model on that signal (never per drag-frame — see SequenceStrip + Architecture
 ## §7 risk 6). We reuse Resource.changed rather than declaring our own.
 
+const SafeFileS := preload("res://core/safe_file.gd")
+
 @export var entries: Array[String] = []
 @export var label: String = ""       ## optional short name for a saved slot (Session 12)
 
@@ -86,3 +88,36 @@ func to_array() -> Array[String]:
 func from_array(ids: Array[String]) -> void:
 	entries = ids.duplicate()
 	emit_changed()
+
+
+# --- file (crash-safe, core/safe_file.gd) ----------------------------------
+# The same .tres text ResourceSaver used to write, so older versions still open
+# it, but written and read as plain data: a .tres can carry a script, and
+# reading one this way never loads it.
+
+const FILE_TEXT := """[gd_resource type="Resource" script_class="Sequence" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/sequence.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+entries = %s
+label = %s"""
+
+
+func save_file(path: String) -> void:
+	SafeFileS.save_text(FILE_TEXT % [var_to_str(entries), var_to_str(label)], path)
+
+
+## null = nothing saved there, or nothing readable (SafeFile set it aside).
+static func load_file(path: String) -> Sequence:
+	var cfg := ConfigFile.new()
+	if SafeFileS.load_cfg(cfg, path) != OK:
+		return null
+	var out := Sequence.new()
+	var ids: Variant = cfg.get_value("resource", "entries", [])
+	if ids is Array:
+		for id: Variant in ids:
+			out.entries.append(str(id))
+	out.label = str(cfg.get_value("resource", "label", ""))
+	return out

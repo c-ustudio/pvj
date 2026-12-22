@@ -66,6 +66,7 @@ signal state_changed
 signal camera_requested
 
 const SAVE_PATH := "user://warp.cfg"
+const SafeFileS := preload("res://core/safe_file.gd")
 const SLOT_COUNT := 6
 const GRAB_RADIUS := 150.0     ## touch grab radius CEILING (~250 device px)
 const MIN_GRAB := 44.0         ## …and its floor, so a dense lattice stays finger-sized
@@ -1161,18 +1162,52 @@ func _out_size() -> Vector2:
 
 func save_slot(slot: int) -> void:
 	var cfg := ConfigFile.new()
-	cfg.load(SAVE_PATH)   # keep other slots; ignore "file missing"
+	SafeFileS.load_cfg(cfg, SAVE_PATH)   # keep other slots; ignore "file missing"
 	# One serializer, shared with per-region warps in regions.cfg (WarpSurface):
 	# same keys, same normalization against the output size. Slots keep the
 	# UNPREFIXED names they have carried since S19, so the on-disk format of
 	# warp.cfg is byte-for-byte what it was — no migration.
 	surface.save_to(cfg, "slot_%d" % slot, _out_size())
-	cfg.save(SAVE_PATH)
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
+
+
+## The global warp as it is on the wall right now, saved on every change
+## (pipeline._autosave) and what a start opens with. The slots stay what SAVE
+## put in them. The armed slot comes along: a SAVE after a restart must not
+## land in another one.
+const LIVE := "live"
+
+func save_live(quad: QuadWarp) -> void:
+	var cfg := ConfigFile.new()
+	SafeFileS.load_cfg(cfg, SAVE_PATH)
+	quad.save_to(cfg, LIVE, _out_size())
+	cfg.set_value(LIVE, "slot", _slot)
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
+
+
+## False = nothing saved yet (a new install, or a version before the live warp).
+func load_live(quad: QuadWarp) -> bool:
+	var cfg := ConfigFile.new()
+	if SafeFileS.load_cfg(cfg, SAVE_PATH) != OK or not quad.load_from(cfg, LIVE, _out_size()):
+		return false
+	_slot = clampi(int(cfg.get_value(LIVE, "slot", _slot)), 1, SLOT_COUNT)
+	_btn_slot.text = "SLOT %d" % _slot
+	_retarget()
+	state_changed.emit()
+	return true
+
+
+## The output changed size under the editor: what ESC restores and the drawn
+## bounds are in output px.
+func on_output_resized() -> void:
+	if _content != null:
+		bounds = _content.warp_domain(_content_index)
+	_retarget()
 
 
 func load_slot(slot: int) -> bool:
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) != OK:
+	if SafeFileS.load_cfg(cfg, SAVE_PATH) != OK:
 		return false
 	# False = no such slot. A pre-S19 slot has "corners" but no mesh keys and
 	# comes back as a flat 2x2 / mesh off, which renders through the identical
@@ -1337,7 +1372,8 @@ func _style_toggle(b: Button, on: bool) -> void:
 
 
 # DONE = commit. The surface is already live on the QuadWarp, so committing is
-# simply leaving it in place (and NOT restoring the snapshot).
+# simply leaving it in place (and NOT restoring the snapshot); the autosave
+# (save_live) keeps it for the next start.
 # NOTE: this deliberately does not write a warp SLOT — SAVE is the explicit
 # slot-write action, and silently overwriting the loaded slot on every DONE
 # would be a destructive surprise.

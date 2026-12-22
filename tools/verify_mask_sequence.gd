@@ -20,6 +20,7 @@ extends SceneTree
 ## A folder of test clips on the machine running the check; set PVJ_TEST_CLIPS.
 var CLIPS: String = OS.get_environment("PVJ_TEST_CLIPS")
 const OUT := Vector2(1920, 1080)
+const SafeFileS := preload("res://core/safe_file.gd")
 
 var _fails: int = 0
 var _checks: int = 0
@@ -182,12 +183,13 @@ func _run() -> void:
 	_ok(comp.follow_deck_all, "the DECK switch comes back too")
 	_ok(comp.get_clip(2).get_file() == b.get_file() and comp.get_clip_list(2).is_empty(),
 		"a one-clip mask comes back as one clip, no list")
+	SafeFileS.flush()   # saves are queued: let them land before the file goes back
 	if had:
 		var f := FileAccess.open(RegionEditor.SAVE_PATH, FileAccess.WRITE)
 		f.store_buffer(keep)
 		f.close()
 	else:
-		DirAccess.remove_absolute(RegionEditor.SAVE_PATH)
+		SafeFileS.remove(RegionEditor.SAVE_PATH)
 
 	ed.set_active(false)
 	print("\n%d checks, %d failed" % [_checks, _fails])

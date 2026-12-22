@@ -85,6 +85,7 @@ signal exposure_requested(ev: float)
 enum Step { LIVE, MARKERS, SURFACE, WALL }
 
 const SAVE_PATH := "user://calibration.cfg"
+const SafeFileS := preload("res://core/safe_file.gd")
 const SECTION := "calibration"
 const STRIP_H := 56.0
 const HINT_H := 44.0
@@ -347,7 +348,7 @@ func set_active(on: bool) -> void:
 ## rig is still: it says nothing about whether the phone or projector moved.
 static func load_calibration() -> CalibHomography:
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) != OK:
+	if SafeFileS.load_cfg(cfg, SAVE_PATH) != OK:
 		return null
 	return CalibHomography.load_from(cfg, SECTION)
 
@@ -1485,12 +1486,13 @@ func _apply_surface() -> void:
 
 func _save_calibration() -> void:
 	var cfg := ConfigFile.new()
+	SafeFileS.load_cfg(cfg, SAVE_PATH)
 	_cam_to_out.save_to(cfg, SECTION)
 	cfg.set_value(SECTION, "cam_size", _cam_size)
 	cfg.set_value(SECTION, "out_size", _out_size())
 	cfg.set_value(SECTION, "markers_cam", _markers)
 	cfg.set_value(SECTION, "unix_time", int(Time.get_unix_time_from_system()))
-	cfg.save(SAVE_PATH)
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
 
 
 # --- input ---------------------------------------------------------------
