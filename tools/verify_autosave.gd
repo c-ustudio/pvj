@@ -27,7 +27,7 @@ const SafeFileS := preload("res://core/safe_file.gd")
 const ProjectsS := preload("res://core/projects.gd")
 const HOME := "user://_verify_autosave"   ## the projects of step 6
 const FILES := ["settings.cfg", "playlist.cfg", "sequence.tres", "sequence_b.tres", "regions.cfg",
-	"warp.cfg", "calibration.cfg"]
+	"warp.cfg", "calibration.cfg", "phone.cfg"]
 ## Effect → its _add_shader_slider rows: uniform → a value away from the default.
 const FX := {
 	"RGB Shift": {"amount": 0.031},
