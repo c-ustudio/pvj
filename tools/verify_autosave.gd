@@ -18,10 +18,14 @@ extends SceneTree
 ##      picture, there and back.
 ##   5. Every file damaged at the next start: the .bak copies bring it all back;
 ##      with those damaged too, the app starts fresh and keeps the files.
+##   6. Projects: SAVE AS, everything changed in the copy, then each one opened
+##      again: both come back whole, nothing of one in the other.
 ##
 ## Uses the demo clips. Every config file is put back as it was afterwards.
 
 const SafeFileS := preload("res://core/safe_file.gd")
+const ProjectsS := preload("res://core/projects.gd")
+const HOME := "user://_verify_autosave"   ## the projects of step 6
 const FILES := ["settings.cfg", "playlist.cfg", "sequence.tres", "sequence_b.tres", "regions.cfg",
 	"warp.cfg", "calibration.cfg"]
 ## Effect → its _add_shader_slider rows: uniform → a value away from the default.
@@ -183,6 +187,7 @@ func _run() -> void:
 		await _check_mapping_clocks(main)
 		await _check_autosave(main)
 		await _check_round_trip(main)
+		await _check_projects()
 	_restore_files()
 	print("verify_autosave: %d checks, %d failed" % [_checks, _fails])
 	quit(1 if _fails > 0 else 0)
@@ -247,7 +252,8 @@ func _mode_slider(main: Node, caption: String) -> HSlider:
 
 
 # 1 ─────────────────────────────────────────────────────────────────────────
-func _check_round_trip(main: Node) -> void:
+## Everything the autosave covers, away from its default.
+func _change_everything(main: Node) -> void:
 	var lib: Node = root.get_node("ClipLibrary")
 	var clock: Node = root.get_node("BeatClock")
 	clock.set_bpm(40.0)   # slow, so no slot steps while we look
@@ -295,6 +301,9 @@ func _check_round_trip(main: Node) -> void:
 	_change_mapping(main)
 	main._set_effect(_effect_index(main, "Feedback"))
 
+
+func _check_round_trip(main: Node) -> void:
+	await _change_everything(main)
 	main._save_settings()
 	var cfg := ConfigFile.new()
 	SafeFileS.load_cfg(cfg, "user://settings.cfg")
@@ -457,6 +466,76 @@ func _check_damaged(was: Dictionary) -> void:
 			DirAccess.remove_absolute("user://" + f)
 	_ok(kept == files.size() * 3, "… and every damaged file is still there", "%d" % kept)
 	await _kill(main)
+
+
+# 6 ─────────────────────────────────────────────────────────────────────────
+func _dialog(main: Node) -> M8Dialog:
+	for d: Node in main._chrome_layer.get_children():
+		if d is M8Dialog and not d.is_queued_for_deletion():
+			return d
+	return null
+
+
+func _check_projects() -> void:
+	ProjectsS._rmtree(HOME)
+	ProjectsS.home = HOME
+	ProjectsS.start()
+	var first := ProjectsS.open_id
+	var main: Node = await _boot()
+	await _change_everything(main)
+	var was := _state(main)
+
+	main._ask_save_as()
+	_dialog(main)._field.text = "Venue B"
+	_dialog(main)._accept()
+	_ok(ProjectsS.open_name == "Venue B" and main._cell_project[1].text == "VENUE B", "SAVE AS: the bar shows the copy",
+		main._cell_project[1].text)
+	_compare(was, _state(main))
+	main._enter_warp()
+	main.quad_warp.set_mesh_mode(false)
+	main.quad_warp.set_corner(0, Vector2(300, 200))
+	main._warp._done_pressed()
+	main._region_editor.set_active(true)
+	main._region_comp.remove_region(0)
+	main._region_editor._done()
+	main._set_effect(_effect_index(main, "Pixelate"))
+	main._set_ascii_text("B")
+	main._lfo_sec_per_clip = 0.5
+	for lane in [main._lane_a, main._lane_b]:
+		var turned: Array[String] = lane.sequence.to_array()
+		turned.reverse()
+		lane.sequence.from_array(turned)
+	main._set_lane_a_auto(false)
+	main.clip_engine.play_index(5)
+	main._clip_engine_b.play_index(6)
+	var copy := _state(main)
+	var same: PackedStringArray = []
+	for k in ["lane A clip", "lane B clip", "lane A sequence", "lane B sequence", "lane A auto", "effect", "ASCII", "LFO sec/clip",
+			"warp", "masks"]:
+		if var_to_str(copy[k]) == var_to_str(was[k]):
+			same.append(k)
+	_ok(same.is_empty(), "(setup) the copy is different now", str(same))
+
+	# What OPEN does, up to the restart itself.
+	main._settings_dirty = true
+	main._save_all()
+	var second := ProjectsS.open_id
+	_ok(ProjectsS.open_at_next_start(first), "OPEN My project")
+	await _kill(main)
+	ProjectsS.start()
+	main = await _boot()
+	_ok(main._cell_project[1].text == "MY PROJECT", "the bar shows it", main._cell_project[1].text)
+	_compare(was, _state(main))
+	ProjectsS.open_at_next_start(second)
+	await _kill(main)
+	ProjectsS.start()
+	main = await _boot()
+	_compare(copy, _state(main))
+	await _kill(main)
+	SafeFileS.flush()
+	SafeFileS.project_dir = ""
+	ProjectsS.home = "user://"
+	ProjectsS._rmtree(HOME)
 
 
 func _put(path: String, bytes: PackedByteArray) -> void:

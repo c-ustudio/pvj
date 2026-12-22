@@ -6231,6 +6231,10 @@ func _build_controls() -> void:
 	bar.add_child(_cell_msk[0])
 	_cell_lib = _m8_cell("LIB", "SOURCES", func(): _toggle_params())
 	bar.add_child(_cell_lib[0])
+	_cell_project = _m8_cell("PROJECT", "", func(): _open_project_menu())
+	_cell_project[0].size_flags_stretch_ratio = 1.4   # a name needs more room than SEQ or OFF
+	_show_project_name()
+	bar.add_child(_cell_project[0])
 	bar.add_child(_m8_cell("PERF", "QUEUE", func(): _enter_perf())[0])
 	# REC last, next to BPM — a transport action, not a mode panel. Its value is
 	# the remaining record-time when idle ("42M") so the storage limit is known
@@ -6260,7 +6264,7 @@ func _build_controls() -> void:
 	# than smuggling a visual change into a behaviour commit.)
 	var bpm_cell := Button.new()
 	bpm_cell.focus_mode = Control.FOCUS_NONE
-	bpm_cell.custom_minimum_size = Vector2(150, 96)
+	bpm_cell.custom_minimum_size = Vector2(120, 96)
 	var bpm_flat := StyleBoxFlat.new()
 	bpm_flat.bg_color = Color(0, 0, 0, 0)
 	bpm_flat.set_corner_radius_all(0)
@@ -6418,7 +6422,7 @@ func _build_status_bar() -> void:
 func _m8_cell(label: String, value: String, on_press: Callable) -> Array:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(96, NAVBAR_H)
+	b.custom_minimum_size = Vector2(78, NAVBAR_H)        # twelve and the BPM fit a 16:9 phone (1152)
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL   # even cells across the bar
 	b.clip_text = true
 	b.add_theme_stylebox_override("normal", _cell_stylebox(false))
@@ -6447,6 +6451,7 @@ func _m8_cell(label: String, value: String, on_press: Callable) -> Array:
 	v.add_theme_font_size_override("font_size", 20)
 	v.add_theme_color_override("font_color", M8_TEXT)    # white value
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	vb.add_child(l)
 	vb.add_child(v)
 	b.add_child(vb)
@@ -9654,14 +9659,163 @@ func _on_copy_finished(res: Dictionary) -> void:
 ## RESTART NOW (Godot's restart: ProcessPhoenix in godot-lib) or LATER.
 func _ask_restart(body: String, title: String = "COPIED INTO PVJ") -> void:
 	var dlg := M8Dialog.confirm(_chrome_layer, title, body + "\n\nRESTART NOW stops the deck.",
-		"RESTART NOW", func() -> void:
+		"RESTART NOW", func() -> void: _restart("the new library"), M8Dialog.M8_GREEN, "LATER")
+	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+func _restart(why: String) -> void:
+	_settings_dirty = true
+	_save_all()
+	print("[storage] restart for %s" % why)
+	OS.set_restart_on_exit(true)
+	get_tree().quit()
+
+
+# --- Projects (core/projects.gd) -------------------------------------------------
+#
+# The PROJECT cell: the open project's name, and SAVE / SAVE AS / OPEN / RENAME /
+# DELETE. The autosave needs nothing from here: it writes to the open project.
+
+const ProjectsS := preload("res://core/projects.gd")
+var _cell_project: Array = []
+
+
+func _show_project_name() -> void:
+	(_cell_project[1] as Label).text = ProjectsS.open_name.to_upper()
+
+
+func _open_project_menu() -> void:
+	_close_panels()
+	var others := ProjectsS.list().size() > 1
+	var dlg := M8Dialog.pick(_chrome_layer, "PROJECT",
+		[{"text": "SAVE"}, {"text": "SAVE AS…"}, {"text": "OPEN…", "enabled": others},
+			{"text": "RENAME…"}, {"text": "DELETE…", "enabled": others}],
+		func(i: int) -> void:
+			[_save_project, _ask_save_as, _pick_project_to_open, _ask_rename, _pick_project_to_delete][i].call(),
+		M8Dialog.M8_GREEN, 2, "%s — every change is saved as you make it." % ProjectsS.open_name)
+	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+func _save_project() -> void:
+	_settings_dirty = true
+	_save_all()
+	if ProjectsS.save():
+		_flash_status("SAVED — %s" % ProjectsS.open_name.to_upper())
+	else:
+		_project_failed("%s could not be saved" % ProjectsS.open_name)
+
+
+func _project_failed(what: String) -> void:
+	var dlg := M8Dialog.error(_chrome_layer, "PROJECT", "%s. Is the phone full? Nothing else was changed." % what)
+	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+func _ask_save_as() -> void:
+	_ask_project_name("SAVE AS", "A copy of %s, which stays as it is now. PVJ goes on in the copy." % ProjectsS.open_name,
+		ProjectsS.free_name(ProjectsS.open_name), "", func(n: String) -> void:
 			_settings_dirty = true
 			_save_all()
-			print("[storage] restart for the new library")
-			OS.set_restart_on_exit(true)
-			get_tree().quit(),
-		M8Dialog.M8_GREEN, "LATER")
+			if ProjectsS.save_as(n):
+				_show_project_name()
+				_flash_status("NOW IN %s" % n.to_upper())
+			else:
+				_project_failed("The copy could not be made"))
+
+
+func _ask_rename() -> void:
+	_ask_project_name("RENAME", "A new name for %s." % ProjectsS.open_name, ProjectsS.open_name, ProjectsS.open_id,
+		func(n: String) -> void:
+			if ProjectsS.rename(ProjectsS.open_id, n):
+				_show_project_name()
+			else:
+				_project_failed("The new name could not be saved"))
+
+
+## Asks until the name can be used; the box says why the last one could not.
+## `except` = the project that may keep its own name.
+func _ask_project_name(title: String, body: String, initial: String, except: String, on_name: Callable) -> void:
+	var dlg := M8Dialog.prompt(_chrome_layer, title, "%s Up to %d characters." % [body, ProjectsS.NAME_MAX], initial,
+		"SAVE", func(t: String) -> void:
+			var n := ProjectsS.clean_name(t)
+			var why := ProjectsS.name_problem(n, except)
+			if why == "":
+				on_name.call(n)
+			else:
+				_ask_project_name(title, why, n, except, on_name))
+	dlg.set_keyboard(LineEdit.KEYBOARD_TYPE_DEFAULT)   # names have letters
 	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+## `on_pick` gets the project tapped: {id, name, …}. The open one can't be.
+func _pick_project(title: String, body: String, accent: Color, on_pick: Callable) -> void:
+	var all := ProjectsS.list()
+	var rows: Array = []
+	for p: Dictionary in all:
+		var here: bool = p.id == ProjectsS.open_id
+		rows.append({"text": "%s%s · %s" % ["▶ " if here else "", p.name, "OPEN NOW" if here else _day_and_time(p.saved)],
+			"enabled": not here, "marked": here})
+	var dlg := M8Dialog.pick(_chrome_layer, title, rows, func(i: int) -> void: on_pick.call(all[i]), accent, 1, body)
+	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+## "22 DEC 2026 18:05", in the phone's time zone.
+func _day_and_time(unix: int) -> String:
+	var t := Time.get_datetime_dict_from_unix_time(unix + int(Time.get_time_zone_from_system()["bias"]) * 60)
+	return "%d %s %d %02d:%02d" % [t["day"], ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP",
+		"OCT", "NOV", "DEC"][int(t["month"]) - 1], t["year"], t["hour"], t["minute"]]
+
+
+func _pick_project_to_open() -> void:
+	if _rec_active:
+		_flash_status("STOP REC FIRST")
+		return
+	if _imp_job != 0 or Storage.import_busy():
+		_flash_status("WAIT FOR THE IMPORT TO FINISH")
+		return
+	_pick_project("OPEN", "PVJ restarts to open it. %s is saved first." % ProjectsS.open_name, M8Dialog.M8_GREEN,
+		func(p: Dictionary) -> void:
+			var live := _live_outputs()
+			if live.is_empty():
+				_open_project(p)
+				return
+			var dlg := M8Dialog.confirm(_chrome_layer, "OPEN %s" % p.name,
+				"PVJ restarts to open it. The picture on %s goes away until it is back." % " and ".join(live),
+				"OPEN", func() -> void: _open_project(p), M8Dialog.M8_RED)
+			dlg.theme = _theme)   # CanvasLayer breaks theme inheritance
+
+
+func _open_project(p: Dictionary) -> void:
+	_settings_dirty = true
+	_save_all()
+	if ProjectsS.open_at_next_start(p.id):
+		_restart("project %s" % p.id)
+	else:
+		_project_failed("%s could not be opened" % p.name)
+
+
+## The outputs a restart would cut, by name. Any new kind of output goes here.
+func _live_outputs() -> PackedStringArray:
+	var out: PackedStringArray = []
+	# The plugin lists the external displays: "all=[…] presentation=[2:HDMI Screen]".
+	if _hdmi != null and not str(_hdmi.getDisplayInfo()).ends_with("presentation=[]"):
+		out.append("HDMI")
+	if _net_sender != null and _net_sender.is_active():
+		out.append("the video link")
+	if _ddp_enabled:
+		out.append("the LED panel")
+	return out
+
+
+func _pick_project_to_delete() -> void:
+	_pick_project("DELETE", "Which one? You are asked once more.", M8Dialog.M8_RED, func(p: Dictionary) -> void:
+		var dlg := M8Dialog.confirm(_chrome_layer, "DELETE %s" % p.name,
+			"Delete its sequences, masks, warps and settings for good? Your clips are not touched.",
+			"DELETE", func() -> void:
+				if ProjectsS.delete(p.id):
+					_flash_status("DELETED — %s" % str(p.name).to_upper())
+				else:
+					_project_failed("%s could not be deleted" % p.name), M8Dialog.M8_RED)
+		dlg.theme = _theme)   # CanvasLayer breaks theme inheritance
 
 
 # --- LIB ▸ Storage… (STORAGE_REWORK_PLAN §F) -----------------------------------
@@ -9832,8 +9986,9 @@ func _restore_setup() -> void:
 
 func _pick_setup_zip() -> void:
 	var dlg := M8Dialog.confirm(_chrome_layer, "RESTORE SETUP",
-		("Replace this phone's sequences, slots, masks, warp, calibration and settings with the "
-		+ "ones in a PVJ setup zip? Your clips are not touched. PVJ restarts to use it."),
+		("Replace the sequences, slots, masks, warp, calibration and settings of %s with the "
+		+ "ones in a PVJ setup zip? Your clips and other projects are not touched. PVJ restarts to use it.")
+		% ProjectsS.open_name,
 		"PICK THE ZIP", func(): Storage.restore_setup(), M8Dialog.M8_RED)
 	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
 

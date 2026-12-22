@@ -26,6 +26,7 @@ const CARDS := {
 	"NAV/WRP": ["WRP — WARP", "Fit the picture to the surface: drag the four corners, or a mesh for a bent one. CAM in there sets the corners from the phone's camera. It is kept as you leave it; SAVE puts it in one of six slots, to go back to later."],
 	"NAV/MSK": ["MSK — MASKS", "Cut the picture into regions with their own clips, effects and warps, or lay an image mask over it. This is the mapping tool for a wall with things on it."],
 	"NAV/LIB": ["LIB — LIBRARY", "Your clips and where they come from, the output (projector, LED panel, recording), the video link to another phone, and image masks."],
+	"NAV/PROJECT": ["PROJECT", "The project that is open. A project is everything but the clips: sequences, masks, warps, effects and settings, saved as you change them. Tap to save a copy under another name, open another project (PVJ restarts), rename or delete. All projects use the same clips."],
 	"NAV/PERF": ["PERF — PERFORM", "The gig screen: the clip queue and the crossfader, nothing else. A three-finger tap anywhere gets you in and out."],
 	"NAV/REC": ["REC — RECORD", "Record the output to a file on the phone, with the mic if REC AUDIO is on (LIB ▸ OUTPUT). Tap to start, tap to stop; long sets are cut into segments."],
 

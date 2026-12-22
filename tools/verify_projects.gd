@@ -19,6 +19,9 @@ extends SceneTree
 ##   7. SAVE SETUP reads, and RESTORE SETUP replaces, the open project.
 ##   8. A project whose clips are gone: it starts, the lanes stay empty, one
 ##      line says so, the rest works, and saving forgets none of the clips.
+##   9. The PROJECT cell: its name, the menu, a name asked again when it is
+##      taken, the OPEN list with dates, and a question first when HDMI, the
+##      video link or the LED panel is running, or a recording.
 ##
 ## Works in a scratch folder (Projects.home), never on the projects of this PC.
 
@@ -94,6 +97,7 @@ func _run() -> void:
 	_check_no_room()
 	_check_setup_zip()
 	await _check_missing_clips()
+	await _check_menu()
 	_fresh()
 	DirAccess.remove_absolute(HOME)
 	ProjectsS.home = was[0]
@@ -379,5 +383,108 @@ func _check_missing_clips() -> void:
 	cfg = ConfigFile.new()
 	SafeFileS.load_cfg(cfg, "user://settings.cfg")
 	_ok(cfg.get_value("deck", "clip_key") == a.clips[a.current_index].get_file(), "… and is the one that is remembered")
+	await _kill(main)
+	_notices()
+
+
+# 9 ─────────────────────────────────────────────────────────────────────────
+func _dialog(main: Node) -> M8Dialog:
+	for d: Node in main._chrome_layer.get_children():
+		if d is M8Dialog and not d.is_queued_for_deletion():
+			return d
+	return null
+
+
+func _tap(d: M8Dialog, row: int) -> void:
+	d.rows()[row].pressed.emit()
+
+
+class FakeHdmi:
+	var info := "all=[0:Built-in Screen] presentation=[]"
+
+	func getDisplayInfo() -> String:
+		return info
+
+	func setSourceTexture(_id: int, _w: int, _h: int) -> void:
+		pass
+
+
+func _check_menu() -> void:
+	_fresh()
+	ProjectsS.start()
+	var main: Node = await _boot()
+	var cell: Label = main._cell_project[1]
+	_ok(cell.text == "MY PROJECT", "the top bar shows the open project", cell.text)
+	main._open_project_menu()
+	var d := _dialog(main)
+	_ok(d.rows().size() == 5 and d.rows()[2].disabled and d.rows()[4].disabled and not d.rows()[0].disabled,
+		"with one project there is nothing to OPEN or DELETE")
+	_tap(d, 0)
+	_ok(main.status.text == "SAVED — MY PROJECT", "SAVE says so", main.status.text)
+
+	main._open_project_menu()
+	_tap(_dialog(main), 1)
+	d = _dialog(main)
+	_ok(d._field.text == "My project 2" and d._field.virtual_keyboard_type == LineEdit.KEYBOARD_TYPE_DEFAULT,
+		"SAVE AS proposes a free name, with a letter keyboard", d._field.text)
+	d._field.text = " my PROJECT "
+	d._accept()
+	d = _dialog(main)
+	_ok(ProjectsS.list().size() == 1 and d != null and d._body_lbl.text.contains("ALREADY"), "a name that is taken is asked again",
+		d._body_lbl.text if d != null else "")
+	d._field.text = "Venue B"
+	d._accept()
+	_ok(ProjectsS.open_name == "Venue B" and cell.text == "VENUE B" and _dialog(main) == null, "SAVE AS goes on in the copy")
+	_ok(main.is_inside_tree() and main.clip_engine.current_index == 0, "… with no restart, the deck still on its clip")
+
+	main._ask_rename()
+	d = _dialog(main)
+	d._field.text = "VENUE b"
+	d._accept()
+	_ok(cell.text == "VENUE B" and _names() == ["VENUE b", "My project"], "RENAME", str(_names()))
+
+	main._open_project_menu()
+	_tap(_dialog(main), 2)
+	d = _dialog(main)
+	var day := RegEx.create_from_string("^MY PROJECT · \\d{1,2} [A-Z]{3} 20\\d\\d \\d\\d:\\d\\d$")
+	_ok(d.rows().size() == 2 and d.rows()[0].disabled and d.rows()[0].text == "▶ VENUE B · OPEN NOW"
+		and day.search(d.rows()[1].text) != null, "OPEN lists name and date, the open one marked", d.rows()[1].text)
+	d.dismiss()
+	var noon := int(Time.get_unix_time_from_datetime_string("2026-01-05T12:00:00"))
+	_ok(main._day_and_time(noon - int(Time.get_time_zone_from_system().bias) * 60) == "5 JAN 2026 12:00",
+		"dates are in the phone's time zone")
+
+	# Something is connected: a question first. (Without one OPEN restarts at
+	# once, which would restart this check too: only the outputs are looked at.)
+	main._ddp_enabled = false
+	_ok(main._live_outputs().is_empty(), "nothing connected: no question", str(main._live_outputs()))
+	var hdmi := FakeHdmi.new()
+	main._hdmi = hdmi
+	_ok(main._live_outputs().is_empty(), "a phone with only its own screen: no question")
+	hdmi.info = "all=[0:Built-in Screen; 2:HDMI Screen] presentation=[2:HDMI Screen]"
+	main._ddp_enabled = true
+	_ok(main._live_outputs() == PackedStringArray(["HDMI", "the LED panel"]), "a projector and the LED panel are seen",
+		str(main._live_outputs()))
+	main._ddp_enabled = false
+	main._pick_project_to_open()
+	_tap(_dialog(main), 1)
+	d = _dialog(main)
+	_ok(d != null and d._title_lbl.text == "OPEN MY PROJECT" and d._body_lbl.text.contains("HDMI"), "OPEN with HDMI connected asks first",
+		d._body_lbl.text if d != null else "")
+	d.dismiss()
+	ProjectsS.start()
+	_ok(ProjectsS.open_name == "VENUE b", "CANCEL opens nothing")
+	main._hdmi = null
+	main._rec_active = true
+	main._pick_project_to_open()
+	_ok(_dialog(main) == null and main.status.text == "STOP REC FIRST", "OPEN waits for a recording")
+	main._rec_active = false
+
+	main._open_project_menu()
+	_tap(_dialog(main), 4)
+	_tap(_dialog(main), 1)
+	_ok(ProjectsS.list().size() == 2, "DELETE asks once more")
+	_dialog(main)._accept()
+	_ok(_names() == ["VENUE b"] and main.status.text == "DELETED — MY PROJECT", "… and deletes", str(_names()))
 	await _kill(main)
 	_notices()
