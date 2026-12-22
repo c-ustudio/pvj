@@ -270,7 +270,7 @@ static func _settle(cfg: ConfigFile, path: String, use_tmp: bool = true) -> Erro
 			if p != path:
 				if not stuck:
 					DirAccess.copy_absolute(p, path)   # the .bak stays the .bak
-				_note("%s %s — GOOD COPY RESTORED" % [_name(path), "DAMAGED" if lost else "MISSING"])
+				note("%s %s — GOOD COPY RESTORED" % [_name(path), "DAMAGED" if lost else "MISSING"])
 			_mx.lock()
 			if not stuck:
 				_good[path] = true
@@ -282,7 +282,7 @@ static func _settle(cfg: ConfigFile, path: String, use_tmp: bool = true) -> Erro
 	cfg.clear()
 	if not lost:
 		return ERR_FILE_NOT_FOUND
-	_note("%s DAMAGED — STARTED FRESH, FILE KEPT" % _name(path))
+	note("%s DAMAGED — STARTED FRESH, FILE KEPT" % _name(path))
 	return ERR_FILE_CORRUPT
 
 
@@ -336,7 +336,9 @@ static func _size(path: String) -> int:
 	return f.get_length() if f != null else -1
 
 
-static func _note(line: String) -> void:
+## One more line for the performer, after the ones already waiting (45 characters
+## fit). The pipeline adds its own: one queue shows them one at a time.
+static func note(line: String) -> void:
 	_mx.lock()
 	_notices.append(line)
 	_mx.unlock()

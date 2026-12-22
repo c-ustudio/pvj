@@ -17,6 +17,8 @@ extends SceneTree
 ##      mask image another project uses survives the self-clean.
 ##   6. A phone that can't write: Save says so, Save As and Open change nothing.
 ##   7. SAVE SETUP reads, and RESTORE SETUP replaces, the open project.
+##   8. A project whose clips are gone: it starts, the lanes stay empty, one
+##      line says so, the rest works, and saving forgets none of the clips.
 ##
 ## Works in a scratch folder (Projects.home), never on the projects of this PC.
 
@@ -91,6 +93,7 @@ func _run() -> void:
 	_check_delete()
 	_check_no_room()
 	_check_setup_zip()
+	await _check_missing_clips()
 	_fresh()
 	DirAccess.remove_absolute(HOME)
 	ProjectsS.home = was[0]
@@ -278,3 +281,103 @@ class FakePlugin:
 
 	func saveSetup(_name: String, json: String) -> void:
 		files = json
+
+
+# 8 ─────────────────────────────────────────────────────────────────────────
+## A real Main on the open project, booted (the deck has the demo clips).
+func _boot() -> Node:
+	var main: Node = (load("res://scenes/Main.tscn") as PackedScene).instantiate()
+	main._tour_seen = true
+	root.add_child(main)
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < 15000 and (main.clip_engine.clips.size() < 4
+			or (main._lane_b_armed and main._clip_engine_b.clips.is_empty())):
+		await process_frame
+	for i in 6:
+		await process_frame
+	return main
+
+
+## Gone with nothing saved on the way out, like a force-stop.
+func _kill(main: Node) -> void:
+	root.remove_child(main)
+	main.queue_free()
+	for i in 4:
+		await process_frame
+
+
+func _notices() -> PackedStringArray:
+	var out: PackedStringArray = []
+	while true:
+		var n: String = SafeFileS.take_notice()
+		if n == "":
+			return out
+		out.append(n)
+	return out
+
+
+func _check_missing_clips() -> void:
+	_fresh()
+	ProjectsS.start()
+	_notices()
+	var tri := PackedVector2Array([Vector2(0.1, 0.1), Vector2(0.3, 0.1), Vector2(0.2, 0.4)])
+	var cfg := ConfigFile.new()
+	cfg.set_value("deck", "clip", 2)
+	cfg.set_value("deck", "clip_key", "gone_a.mp4")
+	cfg.set_value("seq", "lane_b_armed", true)
+	cfg.set_value("seq", "lane_b_clip_key", "set/gone_b.mp4")
+	SafeFileS.save_cfg(cfg, "user://settings.cfg")
+	var ids: Array[String] = ["%08x" % "gone_a.mp4".hash(), "%08x" % "gone_c.mp4".hash()]
+	var seq := Sequence.new()
+	seq.from_array(ids)
+	seq.save_file("user://sequence.tres")
+	cfg = ConfigFile.new()
+	cfg.set_value("regions", "count", 1)
+	cfg.set_value("region_0", "points", tri)
+	cfg.set_value("region_0", "clip", "gone_d.mp4")
+	cfg.set_value("region_0", "clips", PackedStringArray(["gone_d.mp4", "gone_a.mp4"]))
+	SafeFileS.save_cfg(cfg, "user://regions.cfg")
+	SafeFileS.flush()
+
+	var main: Node = await _boot()
+	var a: Node = main.clip_engine
+	var b: Node = main._clip_engine_b
+	_ok(a.clips.size() >= 4 and a.current_index == -1 and b.current_index == -1, "both lanes whose clip is gone stay empty",
+		"%d / %d of %d clips" % [a.current_index, b.current_index, a.clips.size()])
+	var said := _notices()
+	_ok(said == PackedStringArray(["4 CLIPS MISSING — LANES A + B EMPTY"]), "one line says so", str(said))
+	_ok(main._lbl_clip.text == "MISSING · gone_a.mp4", "the bottom bar names lane A's", main._lbl_clip.text)
+	_ok(a.cued_index() == 0 and main._region_comp.region_count() == 1, "the next clip is ready, the mask is there", str(a.cued_index()))
+	# Everything that asks which clip is on, with none on.
+	for mode in main.MODE_NAMES.size():
+		main._set_mode(mode)
+		main._advance_sequence_to(1)
+		a.swap()
+		a.random_live_index()
+		await process_frame
+	main._set_lane_a_auto(true)
+	main._rescan()
+	main._push_clip_to_hdmi(a.current_index)
+	main._settings_dirty = true
+	main._masks_clock.touch()
+	main._save_all()
+	_ok(a.current_index == -1 and _notices().is_empty(), "modes, AUTO and RESCAN leave it empty, with no second notice")
+	await _kill(main)
+	cfg = ConfigFile.new()
+	SafeFileS.load_cfg(cfg, "user://settings.cfg")
+	var masks := ConfigFile.new()
+	SafeFileS.load_cfg(masks, "user://regions.cfg")
+	_ok(cfg.get_value("deck", "clip_key") == "gone_a.mp4" and cfg.get_value("seq", "lane_b_clip_key") == "set/gone_b.mp4"
+		and masks.get_value("region_0", "clips") == PackedStringArray(["gone_d.mp4", "gone_a.mp4"])
+		and Sequence.load_file("user://sequence.tres").to_array() == ids, "saving it forgets none of the missing clips")
+
+	main = await _boot()
+	a = main.clip_engine
+	a.play_index(a.clips.size() - 1)
+	_ok(a.current_index == a.clips.size() - 1, "a clip that is there plays in the empty lane")
+	main._save_all()
+	cfg = ConfigFile.new()
+	SafeFileS.load_cfg(cfg, "user://settings.cfg")
+	_ok(cfg.get_value("deck", "clip_key") == a.clips[a.current_index].get_file(), "… and is the one that is remembered")
+	await _kill(main)
+	_notices()

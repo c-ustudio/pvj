@@ -8528,9 +8528,8 @@ func _ensure_lane_b() -> void:
 	_clip_engine_b = ClipEngine.new()
 	_clip_engine_b.start_index = 1   # open on a different clip than deck A
 	_clip_engine_b.clips_ready.connect(func(_n: int) -> void:   # …or on the saved one
-		var i := _index_of_key(_clip_engine_b, _saved_lane_b_clip_key)
-		if i >= 0:
-			_clip_engine_b.start_index = i)
+		if _saved_lane_b_clip_key != "":   # (-1 when it is gone: the lane stays empty)
+			_clip_engine_b.start_index = _index_of_key(_clip_engine_b, _saved_lane_b_clip_key))
 	output_world.add_child(_clip_engine_b)
 	output_world.move_child(_clip_engine_b, _mix_world.get_index())
 	_clip_engine_b.active_texture_changed.connect(_on_lane_b_texture_changed)
@@ -11494,11 +11493,42 @@ func _on_resize() -> void:
 func _on_clips_ready(count: int) -> void:
 	_load_playlist_order()   # restore saved play order before the first clip plays
 	# ClipEngine plays start_index right after this signal: point it at the saved
-	# clip by key when that clip is here (the index is the fallback).
-	var i := _index_of_key(clip_engine, _saved_clip_key)
-	if i >= 0:
-		clip_engine.start_index = i
+	# clip by key (the index only counts when no key was saved). -1 when that clip
+	# is gone: the lane stays empty rather than showing something nobody picked.
+	if _saved_clip_key != "":
+		clip_engine.start_index = _index_of_key(clip_engine, _saved_clip_key)
+		if clip_engine.start_index < 0 and _lbl_clip != null:
+			_lbl_clip.text = "MISSING · %s" % _saved_clip_key.get_file()
 	_flash_status("%d CLIP(S) LOADED" % count)
+	_notice_missing_clips.call_deferred()   # after _restore_mapping: the masks count too
+
+
+## ONE line at a start for all the clips this project uses that are not on the
+## phone. Nothing is dropped: the keys stay saved, so a clip that is put back is
+## there again at the next start.
+func _notice_missing_clips() -> void:
+	var gone := {}   # clip id → true: a clip used twice counts once
+	var lanes: PackedStringArray = []
+	for lane: Array in [["A", _saved_clip_key], ["B", _saved_lane_b_clip_key]]:
+		if lane[1] != "" and _index_of_key(clip_engine, lane[1]) < 0:
+			gone[_id_of_key(lane[1])] = true
+			lanes.append(lane[0])
+	for id: String in _lane_a.sequence.to_array() + (_lane_b.sequence.to_array() if _lane_b_model_loaded else []):
+		if ClipLibrary.path_for(id) == "":
+			gone[id] = true
+	for i in _region_comp.region_count():
+		var saved := _region_comp.get_saved_keys(i)   # only a mask with a missing clip has these
+		for key: String in [str(saved.get("clip", ""))] + Array(saved.get("clips", PackedStringArray())):
+			if key != "" and _index_of_key(clip_engine, key) < 0:
+				gone[_id_of_key(key)] = true
+	if gone.is_empty():
+		return
+	SafeFileS.note("%d CLIP%s MISSING%s" % [gone.size(), "" if gone.size() == 1 else "S",
+		" — LANE%s %s EMPTY" % ["S" if lanes.size() > 1 else "", " + ".join(lanes)] if not lanes.is_empty() else ""])
+
+
+func _id_of_key(key: String) -> String:
+	return ClipLibrary.id_for_path(clip_engine.clips_dir.path_join(key))
 
 
 ## Where a saved clip key sits in an engine's list now; -1 = not here.

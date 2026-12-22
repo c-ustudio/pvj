@@ -54,7 +54,7 @@ var player: VideoPlayback
 var clips_dir: String
 var clips: Array[String] = []   ## full paths, sorted alphabetically
 var current_index: int = -1
-var start_index: int = 0         ## clip to play first (set by pipeline from saved settings)
+var start_index: int = 0         ## clip to play first (set by pipeline from saved settings); -1 = none, stay empty
 
 # --- The two decoders ----------------------------------------------------
 var _dec_a: SubViewport
@@ -102,6 +102,9 @@ func _start() -> void:
 
 	_log("found %d clip(s)" % clips.size())
 	clips_ready.emit(clips.size())
+	if start_index < 0:
+		_cue_next()   # an empty lane: only NEXT, AUTO and the switch clock have something ready
+		return
 	play_index(start_index)   # restored clip from settings (wraps if out of range)
 
 
@@ -219,7 +222,8 @@ func next_clip() -> void:
 func prev_clip() -> void:
 	# Step back over dead clips here: play_index/jump skip FORWARD, which from
 	# a dead previous clip lands on the current one again.
-	var i := _alive_from(current_index - 1, -1) if not clips.is_empty() else -1
+	# (From an empty lane, current_index -1: the last clip.)
+	var i := _alive_from(maxi(current_index, 0) - 1, -1) if not clips.is_empty() else -1
 	if i < 0:
 		return
 	if _cued_index < 0:
