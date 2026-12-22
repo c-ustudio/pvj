@@ -65,6 +65,7 @@ func _listen(ms: int) -> int:
 
 
 func _run() -> void:
+	SafeFileS.project_dir = ""   # the setup files in user:// itself: no project open
 	_pure()
 	var had_cfg := FileAccess.file_exists(CFG)
 	if had_cfg:

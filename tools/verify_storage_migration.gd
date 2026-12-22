@@ -87,6 +87,7 @@ func _cleanup() -> void:
 
 
 func _run() -> void:
+	SafeFileS.project_dir = ""   # the setup files in user:// itself: no project open
 	_st = root.get_node_or_null("Storage")
 	if _st == null:
 		_st = load("res://core/storage.gd").new()

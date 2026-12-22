@@ -32,6 +32,7 @@ func _ok(cond: bool, what: String, detail: String = "") -> void:
 
 
 func _run() -> void:
+	SafeFileS.project_dir = ""   # the setup files in user:// itself: no project open
 	var comp := RegionCompositor.new()
 	comp.output_size = OUT
 	root.add_child(comp)

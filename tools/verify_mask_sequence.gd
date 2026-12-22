@@ -42,6 +42,7 @@ func _tex(comp: RegionCompositor, i: int) -> Texture2D:
 
 
 func _run() -> void:
+	SafeFileS.project_dir = ""   # the setup files in user:// itself: no project open
 	if root.get_node_or_null("Storage") == null:
 		var st: Node = load("res://core/storage.gd").new()
 		st.name = "Storage"

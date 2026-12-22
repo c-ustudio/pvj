@@ -113,7 +113,6 @@ var _intensity_override: bool = false
 var _manual_intensity: float = 1.0
 
 # --- Settings persistence (user://settings.cfg) ---------------------------
-const SETTINGS_PATH := "user://settings.cfg"
 const SafeFileS := preload("res://core/safe_file.gd")
 var _settings_clock := SaveClock.new(5.0)   ## see _autosave
 var _warp_clock := SaveClock.new()
@@ -4511,7 +4510,7 @@ func _sync_osc_rows() -> void:
 
 func _osc_in_line() -> String:
 	if not _osc_enabled:
-		return "OFF ([osc] enabled in settings.cfg)"
+		return "OFF ([osc] enabled in phone.cfg)"
 	if _osc == null or not _osc.is_listening():
 		return "UDP %d REFUSED — OSC IN DEAD" % _osc_port
 	var ip := _lan_ipv4()
@@ -6231,6 +6230,10 @@ func _build_controls() -> void:
 	bar.add_child(_cell_msk[0])
 	_cell_lib = _m8_cell("LIB", "SOURCES", func(): _toggle_params())
 	bar.add_child(_cell_lib[0])
+	_cell_project = _m8_cell("PROJECT", "", func(): _open_project_menu())
+	_cell_project[0].size_flags_stretch_ratio = 1.4   # a name needs more room than SEQ or OFF
+	_show_project_name()
+	bar.add_child(_cell_project[0])
 	bar.add_child(_m8_cell("PERF", "QUEUE", func(): _enter_perf())[0])
 	# REC last, next to BPM — a transport action, not a mode panel. Its value is
 	# the remaining record-time when idle ("42M") so the storage limit is known
@@ -6260,7 +6263,7 @@ func _build_controls() -> void:
 	# than smuggling a visual change into a behaviour commit.)
 	var bpm_cell := Button.new()
 	bpm_cell.focus_mode = Control.FOCUS_NONE
-	bpm_cell.custom_minimum_size = Vector2(150, 96)
+	bpm_cell.custom_minimum_size = Vector2(120, 96)
 	var bpm_flat := StyleBoxFlat.new()
 	bpm_flat.bg_color = Color(0, 0, 0, 0)
 	bpm_flat.set_corner_radius_all(0)
@@ -6418,7 +6421,7 @@ func _build_status_bar() -> void:
 func _m8_cell(label: String, value: String, on_press: Callable) -> Array:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(96, NAVBAR_H)
+	b.custom_minimum_size = Vector2(78, NAVBAR_H)        # twelve and the BPM fit a 16:9 phone (1152)
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL   # even cells across the bar
 	b.clip_text = true
 	b.add_theme_stylebox_override("normal", _cell_stylebox(false))
@@ -6447,6 +6450,7 @@ func _m8_cell(label: String, value: String, on_press: Callable) -> Array:
 	v.add_theme_font_size_override("font_size", 20)
 	v.add_theme_color_override("font_color", M8_TEXT)    # white value
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	vb.add_child(l)
 	vb.add_child(v)
 	b.add_child(vb)
@@ -8528,9 +8532,8 @@ func _ensure_lane_b() -> void:
 	_clip_engine_b = ClipEngine.new()
 	_clip_engine_b.start_index = 1   # open on a different clip than deck A
 	_clip_engine_b.clips_ready.connect(func(_n: int) -> void:   # …or on the saved one
-		var i := _index_of_key(_clip_engine_b, _saved_lane_b_clip_key)
-		if i >= 0:
-			_clip_engine_b.start_index = i)
+		if _saved_lane_b_clip_key != "":   # (-1 when it is gone: the lane stays empty)
+			_clip_engine_b.start_index = _index_of_key(_clip_engine_b, _saved_lane_b_clip_key))
 	output_world.add_child(_clip_engine_b)
 	output_world.move_child(_clip_engine_b, _mix_world.get_index())
 	_clip_engine_b.active_texture_changed.connect(_on_lane_b_texture_changed)
@@ -9655,14 +9658,166 @@ func _on_copy_finished(res: Dictionary) -> void:
 ## RESTART NOW (Godot's restart: ProcessPhoenix in godot-lib) or LATER.
 func _ask_restart(body: String, title: String = "COPIED INTO PVJ") -> void:
 	var dlg := M8Dialog.confirm(_chrome_layer, title, body + "\n\nRESTART NOW stops the deck.",
-		"RESTART NOW", func() -> void:
+		"RESTART NOW", func() -> void: _restart("the new library"), M8Dialog.M8_GREEN, "LATER")
+	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+func _restart(why: String) -> void:
+	_settings_dirty = true
+	_save_all()
+	_rec_stop("restart")   # nothing else closes the file: the process is killed
+	print("[storage] restart for %s" % why)
+	Storage.restart_app()
+
+
+# --- Projects (core/projects.gd) -------------------------------------------------
+#
+# The PROJECT cell: the open project's name, and SAVE / SAVE AS / OPEN / RENAME /
+# DELETE. The autosave needs nothing from here: it writes to the open project.
+
+const ProjectsS := preload("res://core/projects.gd")
+var _cell_project: Array = []
+
+
+func _show_project_name() -> void:
+	(_cell_project[1] as Label).text = ProjectsS.open_name.to_upper()
+
+
+func _open_project_menu() -> void:
+	_close_panels()
+	var others := ProjectsS.list().size() > 1
+	var dlg := M8Dialog.pick(_chrome_layer, "PROJECT",
+		[{"text": "SAVE"}, {"text": "SAVE AS…"}, {"text": "OPEN…", "enabled": others},
+			{"text": "RENAME…"}, {"text": "DELETE…", "enabled": others}],
+		func(i: int) -> void:
+			[_save_project, _ask_save_as, _pick_project_to_open, _ask_rename, _pick_project_to_delete][i].call(),
+		M8Dialog.M8_GREEN, 2, "%s — every change is saved as you make it." % ProjectsS.open_name)
+	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+func _save_project() -> void:
+	_settings_dirty = true
+	_save_all()
+	if ProjectsS.save():
+		_flash_status("SAVED — %s" % ProjectsS.open_name.to_upper())
+	else:
+		_project_failed("%s could not be saved" % ProjectsS.open_name)
+
+
+func _project_failed(what: String) -> void:
+	var dlg := M8Dialog.error(_chrome_layer, "PROJECT", "%s. Is the phone full? Nothing else was changed." % what)
+	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+func _ask_save_as() -> void:
+	_ask_project_name("SAVE AS", "A copy of %s, which stays as it is now. PVJ goes on in the copy." % ProjectsS.open_name,
+		ProjectsS.free_name(ProjectsS.open_name), "", func(n: String) -> void:
 			_settings_dirty = true
 			_save_all()
-			print("[storage] restart for the new library")
-			OS.set_restart_on_exit(true)
-			get_tree().quit(),
-		M8Dialog.M8_GREEN, "LATER")
+			if ProjectsS.save_as(n):
+				_show_project_name()
+				_flash_status("NOW IN %s" % n.to_upper())
+			else:
+				_project_failed("The copy could not be made"))
+
+
+func _ask_rename() -> void:
+	_ask_project_name("RENAME", "A new name for %s." % ProjectsS.open_name, ProjectsS.open_name, ProjectsS.open_id,
+		func(n: String) -> void:
+			if ProjectsS.rename(ProjectsS.open_id, n):
+				_show_project_name()
+			else:
+				_project_failed("The new name could not be saved"))
+
+
+## Asks until the name can be used; the box says why the last one could not.
+## `except` = the project that may keep its own name.
+func _ask_project_name(title: String, body: String, initial: String, except: String, on_name: Callable) -> void:
+	var dlg := M8Dialog.prompt(_chrome_layer, title, "%s Up to %d characters." % [body, ProjectsS.NAME_MAX], initial,
+		"SAVE", func(t: String) -> void:
+			var n := ProjectsS.clean_name(t)
+			var why := ProjectsS.name_problem(n, except)
+			if why == "":
+				on_name.call(n)
+			else:
+				_ask_project_name(title, why, n, except, on_name))
+	dlg.set_keyboard(LineEdit.KEYBOARD_TYPE_DEFAULT)   # names have letters
 	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+## `on_pick` gets the project tapped: {id, name, …}. The open one can't be.
+func _pick_project(title: String, body: String, accent: Color, on_pick: Callable) -> void:
+	var all := ProjectsS.list()
+	var rows: Array = []
+	for p: Dictionary in all:
+		var here: bool = p.id == ProjectsS.open_id
+		rows.append({"text": "%s%s · %s" % ["▶ " if here else "", p.name, "OPEN NOW" if here else _day_and_time(p.saved)],
+			"enabled": not here, "marked": here})
+	var dlg := M8Dialog.pick(_chrome_layer, title, rows, func(i: int) -> void: on_pick.call(all[i]), accent, 1, body)
+	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
+
+
+## "22 DEC 2026 18:05", in the phone's time zone.
+func _day_and_time(unix: int) -> String:
+	var t := Time.get_datetime_dict_from_unix_time(unix + int(Time.get_time_zone_from_system()["bias"]) * 60)
+	return "%d %s %d %02d:%02d" % [t["day"], ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP",
+		"OCT", "NOV", "DEC"][int(t["month"]) - 1], t["year"], t["hour"], t["minute"]]
+
+
+func _pick_project_to_open() -> void:
+	if _rec_active:
+		_flash_status("STOP REC FIRST")
+		return
+	if _imp_job != 0 or Storage.import_busy():
+		_flash_status("WAIT FOR THE IMPORT TO FINISH")
+		return
+	_pick_project("OPEN", "PVJ restarts to open it. %s is saved first.%s" % [ProjectsS.open_name,
+			" OSC in will be off." if Features.OSC and _osc_enabled else ""], M8Dialog.M8_GREEN,
+		func(p: Dictionary) -> void:
+			var live := _live_outputs()
+			if live.is_empty():
+				_open_project(p)
+				return
+			var dlg := M8Dialog.confirm(_chrome_layer, "OPEN %s" % p.name,
+				"PVJ restarts to open it. The picture on %s goes away until it is back." % " and ".join(live),
+				"OPEN", func() -> void: _open_project(p), M8Dialog.M8_RED)
+			dlg.theme = _theme)   # CanvasLayer breaks theme inheritance
+
+
+func _open_project(p: Dictionary) -> void:
+	_settings_dirty = true
+	_save_all()
+	if ProjectsS.open_at_next_start(p.id):
+		_osc_enabled = false   # as it just saved: the last save on the way out must not put it back
+		_restart("project %s" % p.id)
+	else:
+		_settings_dirty = true   # OSC in as it is: nothing was opened
+		_project_failed("%s could not be opened" % p.name)
+
+
+## The outputs a restart would cut, by name. Any new kind of output goes here.
+func _live_outputs() -> PackedStringArray:
+	var out: PackedStringArray = []
+	# The plugin lists the external displays: "all=[…] presentation=[2:HDMI Screen]".
+	if _hdmi != null and not str(_hdmi.getDisplayInfo()).ends_with("presentation=[]"):
+		out.append("HDMI")
+	if _net_sender != null and _net_sender.is_active():
+		out.append("the video link")
+	if _ddp_enabled:
+		out.append("the LED panel")
+	return out
+
+
+func _pick_project_to_delete() -> void:
+	_pick_project("DELETE", "Which one? You are asked once more.", M8Dialog.M8_RED, func(p: Dictionary) -> void:
+		var dlg := M8Dialog.confirm(_chrome_layer, "DELETE %s" % p.name,
+			"Delete its sequences, masks, warps and settings for good? Your clips are not touched.",
+			"DELETE", func() -> void:
+				if ProjectsS.delete(p.id):
+					_flash_status("DELETED — %s" % str(p.name).to_upper())
+				else:
+					_project_failed("%s could not be deleted" % p.name), M8Dialog.M8_RED)
+		dlg.theme = _theme)   # CanvasLayer breaks theme inheritance
 
 
 # --- LIB ▸ Storage… (STORAGE_REWORK_PLAN §F) -----------------------------------
@@ -9833,8 +9988,9 @@ func _restore_setup() -> void:
 
 func _pick_setup_zip() -> void:
 	var dlg := M8Dialog.confirm(_chrome_layer, "RESTORE SETUP",
-		("Replace this phone's sequences, slots, masks, warp, calibration and settings with the "
-		+ "ones in a PVJ setup zip? Your clips are not touched. PVJ restarts to use it."),
+		("Replace the sequences, slots, masks, warp, calibration and settings of %s with the "
+		+ "ones in a PVJ setup zip? Your clips and other projects are not touched. PVJ restarts to use it.")
+		% ProjectsS.open_name,
 		"PICK THE ZIP", func(): Storage.restore_setup(), M8Dialog.M8_RED)
 	dlg.theme = _theme   # CanvasLayer breaks theme inheritance
 
@@ -11494,11 +11650,42 @@ func _on_resize() -> void:
 func _on_clips_ready(count: int) -> void:
 	_load_playlist_order()   # restore saved play order before the first clip plays
 	# ClipEngine plays start_index right after this signal: point it at the saved
-	# clip by key when that clip is here (the index is the fallback).
-	var i := _index_of_key(clip_engine, _saved_clip_key)
-	if i >= 0:
-		clip_engine.start_index = i
+	# clip by key (the index only counts when no key was saved). -1 when that clip
+	# is gone: the lane stays empty rather than showing something nobody picked.
+	if _saved_clip_key != "":
+		clip_engine.start_index = _index_of_key(clip_engine, _saved_clip_key)
+		if clip_engine.start_index < 0 and _lbl_clip != null:
+			_lbl_clip.text = "MISSING · %s" % _saved_clip_key.get_file()
 	_flash_status("%d CLIP(S) LOADED" % count)
+	_notice_missing_clips.call_deferred()   # after _restore_mapping: the masks count too
+
+
+## ONE line at a start for all the clips this project uses that are not on the
+## phone. Nothing is dropped: the keys stay saved, so a clip that is put back is
+## there again at the next start.
+func _notice_missing_clips() -> void:
+	var gone := {}   # clip id → true: a clip used twice counts once
+	var lanes: PackedStringArray = []
+	for lane: Array in [["A", _saved_clip_key], ["B", _saved_lane_b_clip_key]]:
+		if lane[1] != "" and _index_of_key(clip_engine, lane[1]) < 0:
+			gone[_id_of_key(lane[1])] = true
+			lanes.append(lane[0])
+	for id: String in _lane_a.sequence.to_array() + (_lane_b.sequence.to_array() if _lane_b_model_loaded else []):
+		if ClipLibrary.path_for(id) == "":
+			gone[id] = true
+	for i in _region_comp.region_count():
+		var saved := _region_comp.get_saved_keys(i)   # only a mask with a missing clip has these
+		for key: String in [str(saved.get("clip", ""))] + Array(saved.get("clips", PackedStringArray())):
+			if key != "" and _index_of_key(clip_engine, key) < 0:
+				gone[_id_of_key(key)] = true
+	if gone.is_empty():
+		return
+	SafeFileS.note("%d CLIP%s MISSING%s" % [gone.size(), "" if gone.size() == 1 else "S",
+		" — LANE%s %s EMPTY" % ["S" if lanes.size() > 1 else "", " + ".join(lanes)] if not lanes.is_empty() else ""])
+
+
+func _id_of_key(key: String) -> String:
+	return ClipLibrary.id_for_path(clip_engine.clips_dir.path_join(key))
 
 
 ## Where a saved clip key sits in an engine's list now; -1 = not here.
@@ -11736,7 +11923,9 @@ func _save_settings(wait: bool = true) -> void:
 	# which is how settings.cfg has been clobbered before. The error is ignored on
 	# purpose: first run has no file, and an unreadable one is set aside, not
 	# written over (SafeFile). Every key set below is overwritten anyway.
-	SafeFileS.load_cfg(cfg, SETTINGS_PATH)
+	# (OSC in, the device name and TV OUT's receivers go to the phone's own file,
+	# never into a project: ProjectsS.PHONE.)
+	ProjectsS.load_settings(cfg)
 	cfg.set_value("deck", "mode", _mode)
 	cfg.set_value("deck", "bpm", BeatClock.bpm)
 	cfg.set_value("deck", "effect", _effect_index)
@@ -11872,7 +12061,7 @@ func _save_settings(wait: bool = true) -> void:
 	cfg.set_value("slitscan", "span", _slitscan_span)
 	cfg.set_value("solarize", "mode", _solarize_mode)
 	cfg.set_value("solarize", "threshold", _solarize_threshold)
-	SafeFileS.save_cfg(cfg, SETTINGS_PATH, wait)
+	ProjectsS.save_settings(cfg, wait)
 
 
 ## A file that came back damaged, or a save that failed (SafeFile): one line
@@ -11893,7 +12082,7 @@ var _splash_layer: CanvasLayer = null
 
 func _load_settings() -> void:
 	var cfg := ConfigFile.new()
-	if SafeFileS.load_cfg(cfg, SETTINGS_PATH) != OK:
+	if ProjectsS.load_settings(cfg) != OK:
 		return   # first run — keep defaults
 	_mode = clampi(int(cfg.get_value("deck", "mode", _mode)), 0, MODE_NAMES.size() - 1)
 	BeatClock.set_bpm(float(cfg.get_value("deck", "bpm", BeatClock.bpm)))   # setter clamps

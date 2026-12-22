@@ -48,6 +48,7 @@ const APP_CLIPS := "user://clips"
 const MASK_DIR := "user://masks"
 const CFG_PATH := "user://storage.cfg"
 const SafeFileS := preload("res://core/safe_file.gd")
+const ProjectsS := preload("res://core/projects.gd")
 ## The demo clips that ship inside the build (the presets' include_filter
 ## packs demo_clips/*.mp4). GoZen plays FILES and a pack entry is not one, so:
 ## on the first launch they are copied into APP_CLIPS, and a new install opens
@@ -138,7 +139,8 @@ func _ready() -> void:
 			SafeFileS.save_cfg(cfg, CFG_PATH, true)
 	if _layout == 0:
 		_snapshot()
-	_apply_restore_stage()
+	ProjectsS.start()        # which setup this is, before anything reads a setup file
+	_apply_restore_stage()   # … into the open project
 	_decide_layout(recorded, recorded_label)
 	DirAccess.make_dir_recursive_absolute(APP_CLIPS)
 	_move_to_cache(OLD_THUMB_DIR, thumb_dir())
@@ -267,15 +269,16 @@ func save_setup() -> bool:
 		return false
 	var files: Array = []
 	for f: String in SNAPSHOT_FILES:
-		if f != "storage.cfg" and FileAccess.file_exists("user://".path_join(f)):
-			files.append({"path": ProjectSettings.globalize_path("user://".path_join(f)), "name": f})
+		var p := SafeFileS.at("user://".path_join(f))   # the open project's
+		if f != "storage.cfg" and FileAccess.file_exists(p):
+			files.append({"path": ProjectSettings.globalize_path(p), "name": f})
 	for sub: String in SNAPSHOT_DIRS + ["masks"]:
-		var d := DirAccess.open("user://".path_join(sub))
+		var dir := SafeFileS.at("user://".path_join(sub))
+		var d := DirAccess.open(dir)
 		if d == null:
 			continue
 		for f in d.get_files():
-			files.append({"path": ProjectSettings.globalize_path("user://".path_join(sub).path_join(f)),
-				"name": sub.path_join(f)})
+			files.append({"path": ProjectSettings.globalize_path(dir.path_join(f)), "name": sub.path_join(f)})
 	var day := Time.get_date_string_from_system()
 	_plugin.saveSetup("PVJ setup %s.zip" % day, JSON.stringify(files))
 	return true
@@ -300,7 +303,7 @@ func _apply_restore_stage() -> void:
 		return
 	var n := 0
 	for rel: String in _stage_files(RESTORE_STAGE, ""):
-		var dst := "user://".path_join(rel)
+		var dst := SafeFileS.at("user://".path_join(rel))
 		DirAccess.make_dir_recursive_absolute(dst.get_base_dir())
 		if rel.get_extension() in ["cfg", "tres"]:
 			if SafeFileS.adopt(RESTORE_STAGE.path_join(rel), dst) == OK:   # the replaced file stays as .bak
@@ -1109,20 +1112,25 @@ static func _remove_where(dir: String, pred: Callable, out: Dictionary) -> void:
 ## A mask image is in use when a saved mask config names it: regions.cfg (its
 ## [raster_mask] path — the only place an image is referenced), its .bak and any
 ## damaged copy set aside (SafeFile), the layout-2 snapshot of it, and the mask
-## sets (generous: they hold region sections today). Matched by file name in the
-## text, so an absolute path from a restore still counts.
+## sets (generous: they hold region sections today) — in EVERY project, open or
+## not. Matched by file name in the text, so an absolute path from a restore
+## still counts.
 func _mask_in_use(file_name: String) -> bool:
 	if _mask_refs == "":
 		SafeFileS.flush()
 		var text := FileAccess.get_file_as_string(SNAPSHOT_DIR.path_join("regions.cfg"))
-		for f in DirAccess.get_files_at("user://"):
-			if f.begins_with("regions.cfg"):
-				# Not get_file_as_string: a damaged copy need not be UTF-8.
-				text += FileAccess.get_file_as_bytes("user://".path_join(f)).get_string_from_ascii()
-		var d := DirAccess.open("user://mask_sets")
-		if d != null:
-			for f in d.get_files():
-				text += FileAccess.get_file_as_string("user://mask_sets".path_join(f))
+		var dirs: PackedStringArray = ["user://"]
+		for id: String in ProjectsS.ids():
+			dirs.append(ProjectsS.folder(id))
+		for dir: String in dirs:
+			for sub: String in ["", "mask_sets"]:
+				var d := DirAccess.open(dir.path_join(sub))
+				if d == null:
+					continue
+				for f in d.get_files():
+					if sub != "" or f.begins_with("regions.cfg"):
+						# Not get_file_as_string: a damaged copy need not be UTF-8.
+						text += FileAccess.get_file_as_bytes(dir.path_join(sub).path_join(f)).get_string_from_ascii()
 		_mask_refs = text + "\n"   # never "" again this pass, even with no masks saved
 	return _mask_refs.contains(file_name)
 
@@ -1258,3 +1266,20 @@ func _process(_delta: float) -> void:
 ## Quit and restart: whatever is still queued.
 func _exit_tree() -> void:
 	SafeFileS.flush()
+
+
+## Everything on disk, then PVJ starts again. On the phone the plugin does it:
+## Godot's own way crashes in its cleanup there and never gets to the restart.
+func restart_app() -> void:
+	SafeFileS.flush()
+	if _plugin != null:
+		# The deck goes first, as in a quit: its nodes stop what they send.
+		if get_tree().current_scene != null:
+			get_tree().current_scene.queue_free()
+			await get_tree().process_frame
+			await get_tree().process_frame
+		SafeFileS.flush()
+		if _plugin.restartApp():
+			return
+	OS.set_restart_on_exit(true)
+	get_tree().quit()

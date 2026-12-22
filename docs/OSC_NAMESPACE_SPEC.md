@@ -19,7 +19,9 @@ Resolume's standards is building to everyone's standards.
   and every phone speaks the same tree. (A fan-out is the sender looping
   over peers, exactly like `conduct_all_*`.)
 - Config: `[osc] enabled` (default **true** — a LAN instrument, zero-config
-  like the beacon) and `[osc] port` (default 4855) in settings.cfg.
+  like the beacon) in phone.cfg, and `[osc] port` (default 4855) in the
+  project's settings.cfg. OSC in is a setting of the phone, never of a
+  project, and opening another project always switches it off.
 
 ## 2. The laws (inherited, not invented)
 
