@@ -113,6 +113,7 @@ func _ready() -> void:
 		_plugin.connect("storage_report", func(json: String):
 			storage_report_ready.emit(_dict(json)))
 		_plugin.connect("setup_done", func(kind: String, status: String): setup_done.emit(kind, status))
+		SafeFileS.sync_file = func(p: String) -> bool: return _plugin.syncFile(p)
 	var cfg := ConfigFile.new()
 	var recorded := ""   ## the tree an older build linked, as storage.cfg recorded it
 	var recorded_label := ""

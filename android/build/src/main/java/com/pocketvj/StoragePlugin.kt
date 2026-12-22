@@ -7,6 +7,8 @@ import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import org.godotengine.godot.Godot
 import org.godotengine.godot.plugin.GodotPlugin
@@ -612,6 +614,22 @@ class StoragePlugin(godot: Godot) : GodotPlugin(godot) {
         if (fakeFreeMb >= 0) return fakeFreeMb shl 20
         val act = activity ?: return -1L
         return try { android.os.StatFs(act.filesDir.path).availableBytes } catch (e: Exception) { -1L }
+    }
+
+    /**
+     * fsync a file, or a folder after a rename in it: Godot has no call for it,
+     * and without it a power cut can leave a renamed file empty. Called from
+     * SafeFile's worker thread (core/safe_file.gd). `path` is absolute.
+     */
+    @UsedByGodot
+    fun syncFile(path: String): Boolean {
+        return try {
+            val fd = Os.open(path, OsConstants.O_RDONLY, 0)
+            try { Os.fsync(fd) } finally { Os.close(fd) }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "syncFile: $e"); false
+        }
     }
 
     /** Debug builds only: pretend the phone has `mb` free (-1 = real). For the low-storage test. */
