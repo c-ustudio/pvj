@@ -17,6 +17,7 @@ extends SceneTree
 ##  10. Sequences: round trip, both directions with ResourceSaver/Loader, and
 ##      a script inside a .tres never runs.
 ##  11. remove() and adopt().
+##  12. Every notice fits the status line of a phone.
 ##
 ## Works in user://_vsf, removed again at the end.
 
@@ -134,7 +135,7 @@ func _run() -> void:
 		var kept := _damaged(q)
 		_ok(kept.size() == 1 and _bytes(kept[0]) == cases[what], "… and the damaged file is kept as it was", str(kept))
 		var said := _drain_notices()
-		_ok(said.size() == 1 and said[0] == "SETTINGS FILE WAS DAMAGED — LAST GOOD COPY RESTORED", "… with one notice", str(said))
+		_ok(said.size() == 1 and said[0] == "SETTINGS DAMAGED — GOOD COPY RESTORED", "… with one notice", str(said))
 		SafeFileS.save_cfg(_cfg(3), q, true)
 		SafeFileS.save_cfg(_cfg(4), q, true)
 		_ok(_v(q) == 4 and _damaged(q).size() == 1 and _bytes(kept[0]) == cases[what], "… also after more saves")
@@ -152,7 +153,7 @@ func _run() -> void:
 	_ok(_damaged(p).size() == 2 and not FileAccess.file_exists(p) and not FileAccess.file_exists(p + ".bak"),
 		"… both set aside, neither deleted", str(both))
 	var notes := _drain_notices()
-	_ok(notes.size() == 1 and notes[0] == "MASKS FILE WAS DAMAGED — STARTED FRESH, OLD FILE KEPT", "… with one notice", str(notes))
+	_ok(notes.size() == 1 and notes[0] == "MASKS DAMAGED — STARTED FRESH, FILE KEPT", "… with one notice", str(notes))
 	SafeFileS.save_cfg(_cfg(9), p, true)
 	_ok(_v(p) == 9 and _damaged(p).size() == 2, "… and saving works again, beside them")
 
@@ -211,7 +212,7 @@ func _run() -> void:
 	SafeFileS.save_text("[resource]\nlabel = \"kept\"", p, true)
 	SafeFileS.flush()
 	notes = _drain_notices()
-	_ok(notes.size() == 1 and notes[0] == "SEQUENCE A NOT SAVED — IS THE PHONE FULL?", "a save that can't be written says so, once", str(notes))
+	_ok(notes.size() == 1 and notes[0] == "SEQ A NOT SAVED — IS THE PHONE FULL?", "a save that can't be written says so, once", str(notes))
 	_ok(Sequence.load_file(p) != null and Sequence.load_file(p).label == "kept", "… and is still what a load sees")
 	DirAccess.remove_absolute(DIR.path_join("full"))
 	SafeFileS._retry_at = 0
@@ -267,7 +268,7 @@ func _run() -> void:
 	_ok(Sequence.load_file(p2) != null and Sequence.load_file(p2).is_empty(), "an empty sequence is a sequence")
 	_put(p2, _bytes(p2).slice(0, 60))
 	r = Sequence.load_file(p2)
-	_ok(r != null and r.entries == s.entries and _drain_notices() == PackedStringArray(["SLOT 4 FILE WAS DAMAGED — LAST GOOD COPY RESTORED"]),
+	_ok(r != null and r.entries == s.entries and _drain_notices() == PackedStringArray(["SLOT 4 DAMAGED — GOOD COPY RESTORED"]),
 		"a torn slot falls back to its .bak")
 	var evil := DIR.path_join("sequences/slot_5.tres")
 	_put(evil, ("[gd_resource type=\"Resource\" load_steps=2 format=3]\n\n[sub_resource type=\"GDScript\" id=\"1\"]\n"
@@ -286,6 +287,15 @@ func _run() -> void:
 	_put(p, PackedByteArray())
 	_ok(_v(p) == 1, "… with what was there as the .bak")
 	_drain_notices()
+
+	# 12
+	var longest := ""
+	for f: String in SafeFileS.NAMES:
+		_put(DIR.path_join("len").path_join(f), "[half".to_utf8_buffer())
+		SafeFileS.load_cfg(ConfigFile.new(), DIR.path_join("len").path_join(f))
+		var line := "".join(_drain_notices())
+		longest = line if line.length() > longest.length() else longest
+	_ok(longest != "" and longest.length() <= 45, "every notice fits the status line", "%d: %s" % [longest.length(), longest])
 
 	_rmrf(DIR)
 	print("verify_safe_file: %d checks, %d failed" % [_checks, _fails])

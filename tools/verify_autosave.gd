@@ -436,7 +436,7 @@ func _check_damaged(was: Dictionary) -> void:
 	var main: Node = await _boot()
 	_compare(was, _state(main))
 	var notices := _notices()
-	_ok(notices.size() == files.size() and notices[0].ends_with("LAST GOOD COPY RESTORED"), "one notice per file", str(notices))
+	_ok(notices.size() == files.size() and notices[0].ends_with("GOOD COPY RESTORED"), "one notice per file", str(notices))
 	await _kill(main)
 
 	for f: String in files:
@@ -445,7 +445,7 @@ func _check_damaged(was: Dictionary) -> void:
 	main = await _boot()
 	main._ensure_lane_b_model()   # read when lane B is first used, not at a start without it
 	notices = _notices()
-	_ok(notices.size() == files.size() and notices[0].ends_with("STARTED FRESH, OLD FILE KEPT"),
+	_ok(notices.size() == files.size() and notices[0].ends_with("STARTED FRESH, FILE KEPT"),
 		"with the .bak copies damaged too it starts, fresh, and says so", str(notices))
 	_ok(main._region_comp.region_count() == 0 and not main._lane_a.auto and main._fx_params.is_empty(), "… with the defaults")
 	main._save_all()

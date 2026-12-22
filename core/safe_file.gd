@@ -30,10 +30,11 @@ const TMP := ".tmp"
 const HEAD := "; pvj-file 1"
 const TAIL := "; pvj-end"
 const RETRY_MS := 10000   ## after a failed write (a full phone), try again this often
-## What the notices call each file.
-const NAMES := {"settings.cfg": "SETTINGS", "playlist.cfg": "CLIP ORDER", "sequence.tres": "SEQUENCE A",
-	"sequence_b.tres": "SEQUENCE B", "regions.cfg": "MASKS", "warp.cfg": "WARP",
-	"calibration.cfg": "KEYSTONE", "storage.cfg": "LIBRARY SETTINGS"}
+## What the notices call each file. Short: the status line is large, and about
+## 45 characters is all that fits beside the meters on a 20:9 phone.
+const NAMES := {"settings.cfg": "SETTINGS", "playlist.cfg": "CLIP ORDER", "sequence.tres": "SEQ A",
+	"sequence_b.tres": "SEQ B", "regions.cfg": "MASKS", "warp.cfg": "WARP",
+	"calibration.cfg": "KEYSTONE", "storage.cfg": "LIBRARY"}
 
 ## fsync(absolute path of a file or folder) → bool. Storage points it at the
 ## Android plugin; Godot has none, so elsewhere a save survives a killed app
@@ -235,7 +236,7 @@ static func _settle(cfg: ConfigFile, path: String, use_tmp: bool = true) -> Erro
 			if p != path:
 				if not stuck:
 					DirAccess.copy_absolute(p, path)   # the .bak stays the .bak
-				_note("%s FILE WAS %s — LAST GOOD COPY RESTORED" % [_name(path), "DAMAGED" if lost else "MISSING"])
+				_note("%s %s — GOOD COPY RESTORED" % [_name(path), "DAMAGED" if lost else "MISSING"])
 			_mx.lock()
 			if not stuck:
 				_good[path] = true
@@ -247,7 +248,7 @@ static func _settle(cfg: ConfigFile, path: String, use_tmp: bool = true) -> Erro
 	cfg.clear()
 	if not lost:
 		return ERR_FILE_NOT_FOUND
-	_note("%s FILE WAS DAMAGED — STARTED FRESH, OLD FILE KEPT" % _name(path))
+	_note("%s DAMAGED — STARTED FRESH, FILE KEPT" % _name(path))
 	return ERR_FILE_CORRUPT
 
 
