@@ -14,6 +14,7 @@ import org.godotengine.godot.Godot
 import org.godotengine.godot.plugin.GodotPlugin
 import org.godotengine.godot.plugin.SignalInfo
 import org.godotengine.godot.plugin.UsedByGodot
+import org.godotengine.godot.utils.ProcessPhoenix
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -93,6 +94,19 @@ class StoragePlugin(godot: Godot) : GodotPlugin(godot) {
             val code = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
             "${pi.versionName} ($code)"
         } catch (e: Exception) { "" }
+    }
+
+    /**
+     * Start PVJ again in a new process; this one is killed, so save first.
+     * Godot's own restart (set_restart_on_exit + quit) makes this same call, but
+     * only after an engine cleanup that aborts on the phone ("pthread_mutex_lock
+     * called on a destroyed mutex"), and then PVJ never came back.
+     */
+    @UsedByGodot
+    fun restartApp(): Boolean {
+        val act = activity ?: return false
+        act.runOnUiThread { ProcessPhoenix.triggerRebirth(act) }
+        return true
     }
 
     private fun prefs() = activity!!.getSharedPreferences(PREFS, Activity.MODE_PRIVATE)

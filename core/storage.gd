@@ -1266,3 +1266,20 @@ func _process(_delta: float) -> void:
 ## Quit and restart: whatever is still queued.
 func _exit_tree() -> void:
 	SafeFileS.flush()
+
+
+## Everything on disk, then PVJ starts again. On the phone the plugin does it:
+## Godot's own way crashes in its cleanup there and never gets to the restart.
+func restart_app() -> void:
+	SafeFileS.flush()
+	if _plugin != null:
+		# The deck goes first, as in a quit: its nodes stop what they send.
+		if get_tree().current_scene != null:
+			get_tree().current_scene.queue_free()
+			await get_tree().process_frame
+			await get_tree().process_frame
+		SafeFileS.flush()
+		if _plugin.restartApp():
+			return
+	OS.set_restart_on_exit(true)
+	get_tree().quit()

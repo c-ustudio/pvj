@@ -9665,9 +9665,9 @@ func _ask_restart(body: String, title: String = "COPIED INTO PVJ") -> void:
 func _restart(why: String) -> void:
 	_settings_dirty = true
 	_save_all()
+	_rec_stop("restart")   # nothing else closes the file: the process is killed
 	print("[storage] restart for %s" % why)
-	OS.set_restart_on_exit(true)
-	get_tree().quit()
+	Storage.restart_app()
 
 
 # --- Projects (core/projects.gd) -------------------------------------------------
