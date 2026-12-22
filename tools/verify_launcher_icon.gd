@@ -1,12 +1,12 @@
 extends SceneTree
-## Launcher icons of the public build ("VJMIX Mobile"), headless:
+## Launcher icons of the public build and the debug app that tests it, headless:
 ##   "$GODOT" --headless --path . --script tools/verify_launcher_icon.gd
 ##
-## The preset names its icon files and they have the right size, and the themed
+## Both presets name the icon files and they have the right size, and the themed
 ## icon (Android 13+, the monochrome layer) is a solid, cut-out shape. Without
 ## that layer, or with a half see-through one, PVJ looks pale next to other apps.
 
-const PRESET := "VJMIX Mobile"
+const PRESETS: Array[String] = ["VJMIX Mobile", "VJMIX Mobile Debug"]
 const ICONS := {
 	"main_192x192": "res://branding/icon_main_192.png",
 	"adaptive_foreground_432x432": "res://branding/icon_fg_432.png",
@@ -21,14 +21,16 @@ var _failed := 0
 func _init() -> void:
 	var cfg := ConfigFile.new()
 	_ok(cfg.load("res://export_presets.cfg") == OK, "export_presets.cfg reads")
-	var options := ""
-	for sec: String in cfg.get_sections():
-		if String(cfg.get_value(sec, "name", "")) == PRESET:
-			options = sec + ".options"
-	_ok(options != "", "the preset %s exists" % PRESET)
+	for preset: String in PRESETS:
+		var options := ""
+		for sec: String in cfg.get_sections():
+			if String(cfg.get_value(sec, "name", "")) == preset:
+				options = sec + ".options"
+		_ok(options != "", "the preset %s exists" % preset)
+		for key: String in ICONS:
+			var path := String(cfg.get_value(options, "launcher_icons/" + key, ""))
+			_ok(path == ICONS[key], "%s: %s is %s" % [preset, key, ICONS[key]], path)
 	for key: String in ICONS:
-		var path := String(cfg.get_value(options, "launcher_icons/" + key, ""))
-		_ok(path == ICONS[key], "%s is %s" % [key, ICONS[key]], path)
 		var img := _load(ICONS[key])
 		var side := int(key.get_slice("x", key.get_slice_count("x") - 1))
 		_ok(img != null and img.get_size() == Vector2i(side, side), "%s is %d x %d" % [key, side, side])
