@@ -21,6 +21,9 @@ extends RefCounted
 ## A sequence .tres goes through here too, as a config with one [resource]
 ## section: it is the same text syntax, and reading it as data never loads a
 ## resource. See Sequence.load_file().
+##
+## PROJECTS (core/projects.gd): while one is open, the setup files are in its
+## folder. Callers keep naming them "user://settings.cfg": at() finds the file.
 
 const BAK := ".bak"
 const TMP := ".tmp"
@@ -41,6 +44,13 @@ const NAMES := {"settings.cfg": "SETTINGS", "playlist.cfg": "CLIP ORDER", "seque
 ## but not a power cut.
 static var sync_file: Callable = Callable()
 
+## What makes up a setup, by its name in user://. storage.cfg is not in it: which
+## library this phone uses is not part of a project.
+const SETUP := ["settings.cfg", "playlist.cfg", "sequence.tres", "sequence_b.tres", "regions.cfg",
+	"warp.cfg", "calibration.cfg", "sequences", "mask_sets"]
+## The open project's folder; "" = none, the setup files are in user:// itself.
+static var project_dir: String = ""
+
 static var _mx := Mutex.new()          ## guards everything below: main thread + the write task
 static var _queue: Dictionary = {}     ## path → text waiting to be written
 static var _writing: Dictionary = {}   ## path → text the task is writing now
@@ -53,9 +63,19 @@ static var _retry_at: int = 0
 
 # --- callers ---------------------------------------------------------------
 
+## Where a setup file really is: "user://warp.cfg" → the open project's. Any
+## other path (storage.cfg, a full path into a project) comes back as it is.
+static func at(path: String) -> String:
+	if project_dir == "" or not path.begins_with("user://"):
+		return path
+	var rel := path.trim_prefix("user://")
+	return project_dir.path_join(rel) if rel.get_slice("/", 0) in SETUP else path
+
+
 ## Fills `cfg` (pass a new one) from `path`: OK, ERR_FILE_NOT_FOUND (nothing
 ## saved yet), or ERR_FILE_CORRUPT (nothing readable; the file was set aside).
 static func load_cfg(cfg: ConfigFile, path: String) -> Error:
+	path = at(path)
 	_mx.lock()
 	var pending: Variant = _queue.get(path, _writing.get(path))
 	_mx.unlock()
@@ -69,6 +89,7 @@ static func save_cfg(cfg: ConfigFile, path: String, wait: bool = false) -> void:
 
 
 static func save_text(text: String, path: String, wait: bool = false) -> void:
+	path = at(path)
 	_mx.lock()
 	_queue[path] = "%s\n%s\n%s\n" % [HEAD, text, TAIL]
 	_mx.unlock()
@@ -86,6 +107,7 @@ static func exists(path: String) -> bool:
 ## Deletes a saved file on purpose (CLEAR SLOT), with its .bak: a .bak left
 ## behind would bring the file back at the next load.
 static func remove(path: String) -> void:
+	path = at(path)
 	flush()
 	for p: String in [path, path + BAK, path + TMP]:
 		if FileAccess.file_exists(p):
@@ -94,6 +116,7 @@ static func remove(path: String) -> void:
 
 ## Moves `src` over `path` (RESTORE SETUP), keeping what was there as the .bak.
 static func adopt(src: String, path: String) -> Error:
+	path = at(path)
 	flush()
 	_settle(ConfigFile.new(), path)   # a damaged one is set aside, not made the .bak
 	if FileAccess.file_exists(path):
@@ -106,12 +129,23 @@ static func adopt(src: String, path: String) -> Error:
 	return DirAccess.rename_absolute(src, path)
 
 
-## Writes everything queued before returning. Main thread only.
-static func flush() -> void:
+## Writes everything queued before returning. False = something could not be
+## written (it stays queued, and tick() tries again). Main thread only.
+static func flush() -> bool:
 	if _task != -1:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
 	_write_queued()
+	return _queue.is_empty()
+
+
+## After a flush: a save of `path` that could not be written is given up instead
+## of tried again. True = there was one.
+static func give_up(path: String) -> bool:
+	_mx.lock()
+	var was := _queue.erase(at(path))
+	_mx.unlock()
+	return was
 
 
 ## Once a frame (Storage._process): closes a finished task, starts the next.

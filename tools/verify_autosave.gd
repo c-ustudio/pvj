@@ -171,6 +171,7 @@ func _compare(was: Dictionary, now: Dictionary) -> void:
 
 
 func _run() -> void:
+	SafeFileS.project_dir = ""   # the setup files in user:// itself: no project open
 	_set_files_aside()
 	# A warp slot from a version without the live warp.
 	var old := ConfigFile.new()

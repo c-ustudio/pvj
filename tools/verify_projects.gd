@@ -1,0 +1,280 @@
+extends SceneTree
+## Headless check of projects (core/projects.gd): several setups side by side,
+## each in its own folder, one of them open.
+##
+##   godot --headless --path <project> --script tools/verify_projects.gd
+##
+##   1. The first launch after the update: the setup in user:// becomes "My
+##      project", byte for byte, .bak copies and slots included; the old files
+##      stay; a second start does not do it again. A launch killed half-way
+##      starts over. A fresh install gets an empty "My project".
+##   2. Save As: a copy under a new name, open at once; the original no longer
+##      changes. Killed half-way, there is no half project.
+##   3. Open is for the next start; until then saves go to the project that is
+##      still running.
+##   4. Names: one project per name, whatever the case; Rename.
+##   5. Delete: the project's folder and nothing else; never the open one. A
+##      mask image another project uses survives the self-clean.
+##   6. A phone that can't write: Save says so, Save As and Open change nothing.
+##   7. SAVE SETUP reads, and RESTORE SETUP replaces, the open project.
+##
+## Works in a scratch folder (Projects.home), never on the projects of this PC.
+
+const SafeFileS := preload("res://core/safe_file.gd")
+const ProjectsS := preload("res://core/projects.gd")
+const HOME := "user://_verify_projects"
+
+var _fails: int = 0
+var _checks: int = 0
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _ok(cond: bool, what: String, detail: String = "") -> void:
+	_checks += 1
+	if not cond:
+		_fails += 1
+	print("%s  %s%s" % ["ok  " if cond else "FAIL", what, ("  — " + detail) if detail != "" else ""])
+
+
+func _put(path: String, text: String) -> void:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(text)
+	f.close()
+
+
+func _text(path: String) -> String:
+	return FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else "(none)"
+
+
+## Saves `v` in setup file `file` the way the app does, and on to the disk.
+func _save(file: String, v: String) -> void:
+	var cfg := ConfigFile.new()
+	SafeFileS.load_cfg(cfg, "user://" + file)
+	cfg.set_value("t", "v", v)
+	SafeFileS.save_cfg(cfg, "user://" + file, true)
+
+
+func _load(file: String) -> String:
+	var cfg := ConfigFile.new()
+	SafeFileS.load_cfg(cfg, "user://" + file)
+	return str(cfg.get_value("t", "v", "(none)"))
+
+
+func _names() -> Array:
+	return ProjectsS.list().map(func(p: Dictionary) -> String: return p.name)
+
+
+func _id_of(name: String) -> String:
+	for p: Dictionary in ProjectsS.list():
+		if p.name == name:
+			return p.id
+	return ""
+
+
+func _fresh() -> void:
+	SafeFileS.flush()
+	SafeFileS.project_dir = ""
+	ProjectsS._rmtree(HOME)
+	DirAccess.make_dir_recursive_absolute(HOME)
+
+
+func _run() -> void:
+	var was := [ProjectsS.home, ProjectsS.open_id, ProjectsS.open_name, SafeFileS.project_dir]
+	ProjectsS.home = HOME
+	_check_first_launch()
+	_check_save_as_and_open()
+	_check_names()
+	_check_delete()
+	_check_no_room()
+	_check_setup_zip()
+	_fresh()
+	DirAccess.remove_absolute(HOME)
+	ProjectsS.home = was[0]
+	ProjectsS.open_id = was[1]
+	ProjectsS.open_name = was[2]
+	SafeFileS.project_dir = was[3]
+	print("verify_projects: %d checks, %d failed" % [_checks, _fails])
+	quit(1 if _fails > 0 else 0)
+
+
+# 1 ─────────────────────────────────────────────────────────────────────────
+func _check_first_launch() -> void:
+	_fresh()
+	var old := {
+		"settings.cfg": "[deck]\nbpm=97.0\n[receivers]\nrx={}\n", "settings.cfg.bak": "[deck]\nbpm=96.0\n",
+		"playlist.cfg": "[playlist]\norder=PackedStringArray(\"b.mp4\", \"a.mp4\")\n",
+		"sequence.tres": "[resource]\nentries = Array[String]([\"0a\"])\n", "sequence_b.tres": "[resource]\nentries = []\n",
+		"regions.cfg": "[regions]\ncount=0\n", "warp.cfg": "[slot_1]\nx=1\n", "calibration.cfg": "[c]\nx=1\n",
+		"sequences/slot_3.tres": "[resource]\nlabel = \"warmup\"\n", "mask_sets/set_2.cfg": "[regions]\ncount=1\n",
+	}
+	for f: String in old:
+		_put(HOME.path_join(f), old[f])
+	_put(HOME.path_join("warp.cfg.damaged-1"), "torn")
+	_put(HOME.path_join("clips/a.mp4"), "clip")
+	# The launch before this one died while copying.
+	_put(HOME.path_join("projects/.new-p1/settings.cfg"), "[deck]\nbp")
+	ProjectsS.start()
+	var all := ProjectsS.list()
+	_ok(all.size() == 1 and all[0].name == "My project" and ProjectsS.open_name == "My project",
+		"the first launch makes one project, My project", str(_names()))
+	var dir := SafeFileS.project_dir
+	_ok(dir == ProjectsS.folder(all[0].id), "… and it is the open one", dir)
+	var differ: PackedStringArray = []
+	for f: String in old:
+		if _text(dir.path_join(f)) != old[f] or _text(HOME.path_join(f)) != old[f]:
+			differ.append(f)
+	_ok(differ.is_empty(), "every setup file is in it, byte for byte, and the old ones are still there", str(differ))
+	_ok(not DirAccess.dir_exists_absolute(HOME.path_join("projects/.new-p1")), "a copy a kill cut short is gone")
+	var cfg := ConfigFile.new()
+	_ok(SafeFileS.load_cfg(cfg, "user://settings.cfg") == OK and cfg.get_value("deck", "bpm") == 97.0
+		and cfg.has_section("receivers"), "the app reads its settings from it, unknown sections too")
+	_save("warp.cfg", "new")
+	ProjectsS.start()
+	_ok(ProjectsS.list().size() == 1 and _load("warp.cfg") == "new", "the next start opens it again and copies nothing over it")
+	_ok(SafeFileS.at("user://storage.cfg") == "user://storage.cfg" and SafeFileS.at("user://masks/m.png") == "user://masks/m.png"
+		and SafeFileS.at("user://sequences/slot_1.tres") == dir.path_join("sequences/slot_1.tres"),
+		"the library's own files stay outside projects")
+
+	_fresh()
+	ProjectsS.start()
+	_ok(_names() == ["My project"] and _load("settings.cfg") == "(none)", "a fresh install starts with an empty My project")
+
+
+# 2, 3 ──────────────────────────────────────────────────────────────────────
+func _check_save_as_and_open() -> void:
+	_fresh()
+	ProjectsS.start()
+	var a := ProjectsS.open_id
+	_save("warp.cfg", "A")
+	_ok(ProjectsS.save_as("Venue B"), "Save As")
+	var b := ProjectsS.open_id
+	_ok(b != a and ProjectsS.open_name == "Venue B" and _load("warp.cfg") == "A" and _names() == ["Venue B", "My project"],
+		"the copy has everything and is the open one", str(_names()))
+	_save("warp.cfg", "B")
+	_save("mask_sets/set_1.cfg", "B")
+	_ok(_text(ProjectsS.folder(a).path_join("warp.cfg")).contains("\"A\"")
+		and not FileAccess.file_exists(ProjectsS.folder(a).path_join("mask_sets/set_1.cfg")), "changes no longer reach the original")
+	ProjectsS.start()
+	_ok(ProjectsS.open_id == b and _load("warp.cfg") == "B", "after a kill the copy is still the open one")
+
+	_ok(ProjectsS.open_at_next_start(a) and ProjectsS.open_id == b, "Open is for the next start")
+	_save("warp.cfg", "B2")
+	_ok(_text(ProjectsS.folder(b).path_join("warp.cfg")).contains("\"B2\"")
+		and _text(ProjectsS.folder(a).path_join("warp.cfg")).contains("\"A\""), "a save before the restart stays in the running project")
+	ProjectsS.start()
+	_ok(ProjectsS.open_name == "My project" and _load("warp.cfg") == "A" and _load("mask_sets/set_1.cfg") == "(none)",
+		"the next start has the other project, and nothing of this one")
+	ProjectsS.open_at_next_start(b)
+	ProjectsS.start()
+	_ok(_load("warp.cfg") == "B2" and _load("mask_sets/set_1.cfg") == "B", "and back")
+	_ok(not ProjectsS.open_at_next_start("nope"), "a project that is not there can't be opened")
+
+	# A Save As killed before its last step: no half project, the old one open.
+	_put(ProjectsS.folder(".new-p9").path_join("settings.cfg"), "[t]")
+	ProjectsS.start()
+	_ok(ProjectsS.open_id == b and ProjectsS.list().size() == 2
+		and not DirAccess.dir_exists_absolute(ProjectsS.folder(".new-p9")), "a Save As cut short leaves nothing behind")
+
+
+# 4 ─────────────────────────────────────────────────────────────────────────
+func _check_names() -> void:
+	_ok(ProjectsS.name_problem("venue b") != "" and ProjectsS.name_problem("") != "" and ProjectsS.name_problem("Venue C") == "",
+		"one project per name, whatever the case")
+	_ok(ProjectsS.name_problem("VENUE B", ProjectsS.open_id) == "", "a project can keep its own name in capitals")
+	_ok(ProjectsS.free_name("Venue B") == "Venue B 2" and ProjectsS.free_name("Hall 9") == "Hall 9", "Save As proposes a free name")
+	_ok(ProjectsS.clean_name("  Café \n ÑAM  42 ") == "Café ÑAM 42" and ProjectsS.clean_name(" \t") == ""
+		and ProjectsS.clean_name("x".repeat(80)).length() == ProjectsS.NAME_MAX, "names are trimmed and kept short",
+		ProjectsS.clean_name("  Café \n ÑAM  42 "))
+	var id := ProjectsS.open_id
+	_ok(ProjectsS.rename(id, "Café / Süd: 1") and ProjectsS.open_name == "Café / Süd: 1", "Rename, with signs no folder name takes")
+	ProjectsS.start()
+	_ok(ProjectsS.open_id == id and ProjectsS.open_name == "Café / Süd: 1" and _load("warp.cfg") == "B2", "… is there at the next start")
+	var other := _id_of("My project")
+	_ok(ProjectsS.rename(other, "First") and ProjectsS.open_name == "Café / Süd: 1" and _names().has("First"), "… of a project that is not open")
+
+
+# 5 ─────────────────────────────────────────────────────────────────────────
+func _check_delete() -> void:
+	var st: Node = root.get_node("Storage")
+	var id := _id_of("First")
+	var image := "mask_987654321.png"
+	_put(ProjectsS.folder(id).path_join("regions.cfg"), "[raster_mask]\npath=\"user://masks/%s\"\n" % image)
+	_put(HOME.path_join("clips/a.mp4"), "clip")
+	st._mask_refs = ""
+	_ok(st._mask_in_use(image), "a mask image only another project uses is in use")
+	_ok(not ProjectsS.delete(ProjectsS.open_id) and ProjectsS.list().size() == 2, "the open project can't be deleted")
+	_ok(ProjectsS.delete(id) and _names() == ["Café / Süd: 1"] and not DirAccess.dir_exists_absolute(ProjectsS.folder(id)),
+		"Delete removes the project", str(_names()))
+	_ok(_text(HOME.path_join("clips/a.mp4")) == "clip" and _load("warp.cfg") == "B2", "… and no clip, and nothing of the open one")
+	st._mask_refs = ""
+	_ok(not st._mask_in_use(image), "… after which its mask image is free to go")
+	st._mask_refs = ""
+	_put(ProjectsS.folder(".old-p9").path_join("settings.cfg"), "[t]")
+	ProjectsS.start()
+	_ok(ProjectsS.list().size() == 1 and not DirAccess.dir_exists_absolute(ProjectsS.folder(".old-p9")), "a Delete cut short is finished at the next start")
+
+
+# 6 ─────────────────────────────────────────────────────────────────────────
+func _check_no_room() -> void:
+	_fresh()
+	ProjectsS.start()
+	_save("warp.cfg", "A")
+	ProjectsS.save_as("B")
+	var a := _id_of("My project")
+	var b := ProjectsS.open_id
+	# A folder in the way of the temp file: that write fails like on a full phone.
+	var wall := SafeFileS.at("user://warp.cfg") + ".tmp"
+	DirAccess.make_dir_recursive_absolute(wall)
+	_save("warp.cfg", "B")
+	_ok(not ProjectsS.save(), "Save says when it can't")
+	_ok(not ProjectsS.save_as("C") and ProjectsS.open_id == b and ProjectsS.list().size() == 2, "Save As then makes nothing")
+	_ok(not ProjectsS.open_at_next_start(a), "Open then refuses")
+	DirAccess.remove_absolute(wall)
+	_ok(ProjectsS.save() and _load("warp.cfg") == "B", "with room again it saves")
+	wall = ProjectsS.folder(a).path_join("project.cfg.tmp")
+	DirAccess.make_dir_recursive_absolute(wall)
+	_ok(not ProjectsS.open_at_next_start(a), "Open refuses when its own write fails")
+	DirAccess.remove_absolute(wall)
+	SafeFileS.flush()
+	ProjectsS.start()
+	_ok(ProjectsS.open_id == b, "… and does not happen later on its own", ProjectsS.open_name)
+	while SafeFileS.take_notice() != "":
+		pass
+
+
+# 7 ─────────────────────────────────────────────────────────────────────────
+func _check_setup_zip() -> void:
+	var st: Node = root.get_node("Storage")
+	var plugin := FakePlugin.new()
+	var had: Object = st._plugin
+	st._plugin = plugin
+	_ok(st.save_setup(), "SAVE SETUP")
+	st._plugin = had
+	var paths := {}
+	for f: Dictionary in JSON.parse_string(plugin.files):
+		paths[f.name] = f.path
+	_ok(paths.get("warp.cfg", "") == ProjectSettings.globalize_path(SafeFileS.project_dir.path_join("warp.cfg")),
+		"… zips the open project's files", str(paths.keys()))
+
+	var a := _id_of("My project")
+	_put(st.RESTORE_STAGE.path_join("warp.cfg"), "[t]\nv=\"zip\"\n")
+	_put(st.RESTORE_STAGE.path_join("sequences/slot_2.tres"), "[gd_resource type=\"Resource\" format=3]\n\n[resource]\nlabel = \"zip\"\n")
+	_put(st.RESTORE_STAGE.path_join(".complete"), "2")
+	var missing: bool = st._clips_missing
+	st._apply_restore_stage()
+	st._clips_missing = missing
+	var seq := ConfigFile.new()
+	SafeFileS.load_cfg(seq, "user://sequences/slot_2.tres")
+	_ok(_load("warp.cfg") == "zip" and seq.get_value("resource", "label", "") == "zip", "RESTORE SETUP lands in the open project")
+	_ok(_text(ProjectsS.folder(a).path_join("warp.cfg")).contains("\"A\""), "… and in no other")
+
+
+class FakePlugin:
+	var files := ""
+
+	func saveSetup(_name: String, json: String) -> void:
+		files = json
