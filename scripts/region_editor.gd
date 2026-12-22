@@ -182,6 +182,9 @@ func setup(compositor: RegionCompositor, fx_names: PackedStringArray, clips_fold
 
 
 func set_active(on: bool) -> void:
+	if on and not _in_session:
+		_in_session = true
+		_committed = _fill()
 	active = on
 	mouse_filter = Control.MOUSE_FILTER_STOP if on else Control.MOUSE_FILTER_IGNORE
 	_bar.visible = on
@@ -1100,19 +1103,53 @@ func handle_back() -> void:
 # DONE = commit the masks to disk, then leave.
 func _done() -> void:
 	_save()
+	_in_session = false
 	set_active(false)
 	closed.emit()
 
 
-# ESC = discard every change made this session by reloading the last committed
-# state from regions.cfg (clear first — load_saved APPENDS).
+## The masks as ESC brings them back: as they were when the editor opened, or
+## at the last explicit save in it (a set saved or loaded, a region's warp
+## handed back). regions.cfg itself follows every edit (autosave).
+var _committed := ConfigFile.new()
+var _in_session := false   ## editor open, or away in a region's warp
+
+
+# ESC = discard every change made this session: the committed regions go back
+# into regions.cfg, and the ordinary loader rebuilds them (clear first — it
+# APPENDS).
 func _esc() -> void:
 	_selected = -1
+	_put_regions(_committed)
 	comp.clear()
 	load_saved()
 	_sync_selected()
+	_in_session = false
 	set_active(false)
 	closed.emit()
+
+
+## regions.cfg's region sections replaced by those in `src`; the image mask and
+## the guides choice stay.
+func _put_regions(src: ConfigFile) -> void:
+	var cfg := ConfigFile.new()
+	SafeFileS.load_cfg(cfg, SAVE_PATH)
+	_copy_regions(src, cfg)
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
+
+
+static func _copy_regions(from: ConfigFile, to: ConfigFile) -> void:
+	for sec in to.get_sections():
+		if _is_region_section(sec):
+			to.erase_section(sec)
+	for sec in from.get_sections():
+		if _is_region_section(sec):
+			for k in from.get_section_keys(sec):
+				to.set_value(sec, k, from.get_value(sec, k))
+
+
+static func _is_region_section(sec: String) -> bool:
+	return sec == "regions" or sec.begins_with("region_")
 
 
 # --- mask sets -----------------------------------------------------------
@@ -1200,19 +1237,10 @@ func _ask_load_set(n: int) -> void:
 ## The mapping on screen into set `n`: regions.cfg is brought up to date first,
 ## then its region sections are copied out.
 func save_set(n: int) -> bool:
-	_save()
-	var src := ConfigFile.new()
-	if SafeFileS.load_cfg(src, SAVE_PATH) != OK:
-		return false
+	save_now()
 	var out := ConfigFile.new()
 	SafeFileS.load_cfg(out, _set_path(n))
-	for sec in out.get_sections():
-		if sec == "regions" or sec.begins_with("region_"):
-			out.erase_section(sec)
-	for sec in src.get_sections():
-		if sec == "regions" or sec.begins_with("region_"):
-			for k in src.get_section_keys(sec):
-				out.set_value(sec, k, src.get_value(sec, k))
+	_copy_regions(_committed, out)
 	SafeFileS.save_cfg(out, _set_path(n))   # a save that fails says so (SafeFile's notices)
 	_hint.text = "SET %d SAVED · %d MASKS" % [n, comp.region_count()]
 	_refresh_sets()
@@ -1226,15 +1254,8 @@ func load_set(n: int) -> bool:
 	var src := ConfigFile.new()
 	if SafeFileS.load_cfg(src, _set_path(n)) != OK:
 		return false
-	var cfg := ConfigFile.new()
-	SafeFileS.load_cfg(cfg, SAVE_PATH)
-	for sec in cfg.get_sections():
-		if sec == "regions" or sec.begins_with("region_"):
-			cfg.erase_section(sec)
-	for sec in src.get_sections():
-		for k in src.get_section_keys(sec):
-			cfg.set_value(sec, k, src.get_value(sec, k))
-	SafeFileS.save_cfg(cfg, SAVE_PATH)
+	_put_regions(src)
+	_committed = src
 	_do_clear()
 	load_saved()
 	_sets.visible = false
@@ -1609,10 +1630,29 @@ func _hit_r(screen_r: float) -> float:
 ## Persist now, without closing. The warp editor calls this when it hands a
 ## region back, since a region's warp is part of regions.cfg.
 func save_now() -> void:
+	_committed = _save()
+
+
+## The output changed size and the masks with it (RegionCompositor.rescale).
+func on_output_resized() -> void:
+	_stripes_dirty = true
+	queue_redraw()
+
+
+## Every edit, a moment later (pipeline._autosave). ESC still undoes it.
+func autosave() -> void:
 	_save()
 
 
-func _save() -> void:
+func _save() -> ConfigFile:
+	var cfg := _fill()
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
+	return cfg
+
+
+## regions.cfg as it should be now: what is on disk with the masks on screen
+## written over it.
+func _fill() -> ConfigFile:
 	var cfg := ConfigFile.new()
 	# Load-then-merge: the raster mask persists in the SAME file ([raster_mask],
 	# see MaskOverlay) — a fresh ConfigFile here would wipe it on every DONE.
@@ -1685,7 +1725,7 @@ func _save() -> void:
 	while cfg.has_section("region_%d" % stale):
 		cfg.erase_section("region_%d" % stale)
 		stale += 1
-	SafeFileS.save_cfg(cfg, SAVE_PATH)
+	return cfg
 
 
 ## After a region is loaded: when any key it stored does not resolve (a clip

@@ -116,6 +116,8 @@ var _manual_intensity: float = 1.0
 const SETTINGS_PATH := "user://settings.cfg"
 const SafeFileS := preload("res://core/safe_file.gd")
 var _settings_clock := SaveClock.new(5.0)   ## see _autosave
+var _warp_clock := SaveClock.new()
+var _masks_clock := SaveClock.new()
 var _settings_dirty: bool:              ## set it on every change worth keeping
 	get:
 		return _settings_clock.waiting
@@ -1392,12 +1394,9 @@ func _ready() -> void:
 	_apply_source()        # route the restored clip source (and start the camera if saved)
 	get_viewport().size_changed.connect(_on_resize)
 
-	# Restore a saved warp (slot 1) once the viewport size is valid.
-	_warp.call_deferred("load_slot", 1)
-
-	# Restore saved mask regions (deferred so normalized points map to real px),
-	# then route the output through the compositor if any exist.
-	_region_editor.call_deferred("load_saved")
+	# Restore the warp and the mask regions (deferred so normalized points map to
+	# real px), then route the output through the compositor if any exist.
+	call_deferred("_restore_mapping")
 	call_deferred("_refresh_region_routing")
 	call_deferred("_refresh_nav_values")
 
@@ -1473,6 +1472,17 @@ func _ready() -> void:
 		_lane_b.index = clampi(_saved_lane_b_index, -1, _lane_b.sequence.size() - 1)
 		_set_lane_b_auto(true)
 	BootTiming.mark("pipeline ready")
+
+
+## The warp and the masks as they were left. Their autosave starts only here, so
+## nothing before the restore can be saved over them.
+func _restore_mapping() -> void:
+	if not _warp.load_live(quad_warp):
+		_warp.load_slot(1)   # saved by a version without the live warp
+	_region_editor.load_saved()
+	quad_warp.changed.connect(_warp_clock.touch)
+	_warp.slot_changed.connect(func(_s: int) -> void: _warp_clock.touch())
+	_region_comp.changed.connect(_masks_clock.touch)
 
 
 func _snap_bps(beats: int) -> int:
@@ -3166,22 +3176,24 @@ func _on_texture_output_ready(surface_w: int, surface_h: int) -> void:
 		th = roundi(tw / aspect)
 	var target := Vector2i(tw, th)
 	if output_world.size != target:
-		# Non-16:9 display: the preset-normalization basis changes with the
-		# output size — same wrinkle as the pre-S13 configs. Warn, don't solve
-		# (spec S14 decision); on the 16:9 BenQ this branch never runs.
+		# Non-16:9 display (on the 16:9 BenQ this branch never runs): the warp
+		# and the masks are in output px, so they are carried over to the new
+		# size — the same picture a save and a load would give. They used to be
+		# reset, which the autosave would now make permanent.
+		var was := _output_size()
 		output_world.size = target
 		_output_px = Vector2(target)
 		if _mask_world != null:
 			_mask_world.size = target   # mask space is LOCKED to the output basis
 		if _mix_world != null:
 			_mix_world.size = target    # the mix bus follows the same basis
-		# reset_all, not fill_rect: this branch already discards the warp and
-		# tells the user to re-save, and a mesh's offsets are in OUTPUT px —
-		# carrying them across a basis change would deform against a new scale.
-		quad_warp.reset_all(_output_size())
+		quad_warp.rescale(was, _output_size())
+		_region_comp.rescale(was, _output_size())
+		_warp.on_output_resized()
+		_region_editor.on_output_resized()
 		_refresh_output_source()   # re-point the warp at the resized source
-		push_warning("[hdmi] output basis changed to %dx%d — re-save warp/mask slots" % [tw, th])
-		_flash_status("OUTPUT %dx%d — RE-SAVE WARP/MASK SLOTS" % [tw, th])
+		push_warning("[hdmi] output basis changed to %dx%d — warp and masks rescaled" % [tw, th])
+		_flash_status("OUTPUT %dx%d — CHECK THE WARP AND MASKS" % [tw, th])
 	print("[hdmi] LINK NEGOTIATED: surface %dx%d, OutputWorld %dx%d" %
 		[surface_w, surface_h, output_world.size.x, output_world.size.y])
 	_update_idle_output()
@@ -8281,18 +8293,15 @@ func _on_calib_closed(applied: bool) -> void:
 	_calib_pattern.visible = false
 	_calib_return_source()
 	_calib_prev_source = -1
-	# Back into the warp editor, where the result can be hand-tuned and — the
-	# part that matters — SAVED: like DONE there, the calibration wrote no slot.
+	# Back into the warp editor, where the result can be hand-tuned.
 	_warp.set_active(true)
 	if applied:
 		print("[calib] keystone applied: corners %s" % [quad_warp.corners])
-		# DONE wrote no slot (the warp editor's rule), and an unsaved keystone is
-		# gone at the next start — which the first user found out by losing one.
-		# So ask, naming the slot. Slot 1 is the one loaded at start.
+		# The keystone is kept like any warp (autosave), but DONE wrote no slot
+		# (the warp editor's rule), and the next drag changes it. So offer one,
+		# naming it.
 		var slot := _warp.current_slot()
-		var body := "SAVE IT TO WARP SLOT %d? UNSAVED, IT IS GONE WHEN THE APP RESTARTS." % slot
-		if slot != 1:
-			body += " (SLOT 1 IS THE ONE LOADED AT START.)"
+		var body := "IT IS ON NOW AND STAYS FOR THE NEXT START. SAVE IT TO WARP SLOT %d TOO, TO COME BACK TO IT LATER?" % slot
 		var dlg := M8Dialog.confirm(_chrome_layer, "KEEP THIS KEYSTONE", body, "SAVE SLOT %d" % slot,
 			func() -> void:
 				_warp.save_slot(slot)
@@ -11692,6 +11701,12 @@ func _autosave(delta: float) -> void:
 	if _settings_clock.due(delta):
 		_save_settings(false)
 		_log_autosave("settings", t0)
+	elif _warp_clock.due(delta):
+		_warp.save_live(quad_warp)
+		_log_autosave("warp", t0)
+	elif _masks_clock.due(delta):
+		_region_editor.autosave()
+		_log_autosave("masks", t0)
 
 
 ## What an autosave cost the frame it was built in.
@@ -11705,6 +11720,11 @@ func _log_autosave(what: String, t0: int) -> void:
 func _save_all(wait: bool = true) -> void:
 	if _settings_clock.take():
 		_save_settings(false)
+	if _warp_clock.take():
+		_warp.save_live(quad_warp)
+	if _masks_clock.take():
+		_region_editor.autosave()
+	_mask_overlay.save_pending()
 	if wait:
 		SafeFileS.flush()
 

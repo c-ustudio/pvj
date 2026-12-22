@@ -36,6 +36,9 @@ const DECODER_SIZE := Vector2i(1280, 720)   ## per-mask render target (decode co
 enum ContentFit { MANUAL, FILL, FIT, STRETCH, FULL_FRAME }
 
 signal decoder_limit_hit(limit: int)
+## A change worth saving: shape, warp, content, clip, effect, DECK. Not a
+## redraw because the deck cut or the CHECKER came on. Pipeline autosaves on it.
+signal changed
 
 var _effects: Array = []               ## effect bank from pipeline: [{name, shader}]
 var _source: Texture2D                 ## shared RAW source for un-assigned masks
@@ -142,6 +145,7 @@ func remove_region(i: int) -> void:
 	var poly: Polygon2D = _regions[i]["poly"]
 	poly.queue_free()
 	_regions.remove_at(i)
+	changed.emit()
 
 
 func clear() -> void:
@@ -150,6 +154,7 @@ func clear() -> void:
 		var poly: Polygon2D = r["poly"]
 		poly.queue_free()
 	_regions.clear()
+	changed.emit()
 
 
 func get_points(i: int) -> PackedVector2Array:
@@ -176,6 +181,7 @@ func set_effect(i: int, effect_index: int) -> void:
 		return
 	_regions[i]["effect"] = effect_index
 	_apply_effect(_regions[i])
+	changed.emit()
 
 
 # --- per-region warp (Session 20) ----------------------------------------
@@ -284,6 +290,7 @@ func fit_warp_to_mask(i: int) -> bool:
 	for k in 4:
 		w.set_corner(k, quad[k])
 	rebuild_mesh(r)
+	changed.emit()
 	return true
 
 
@@ -360,6 +367,7 @@ func get_clip(i: int) -> String:
 func set_clip(i: int, path: String) -> bool:
 	if i < 0 or i >= _regions.size():
 		return false
+	changed.emit()   # only starts the autosave's clock, so before the change is fine
 	var r := _regions[i]
 	if path == "":
 		_free_decoder(r)
@@ -460,6 +468,7 @@ func remove_from_list(i: int, path: String) -> void:
 	pos = clampi(pos, 0, list.size() - 1)
 	r["clips"] = list
 	r["clip_pos"] = pos
+	changed.emit()
 	if r["clip"] != list[pos]:
 		set_clip(i, list[pos])
 
@@ -500,6 +509,7 @@ func set_follow_deck_all(on: bool) -> void:
 	for r in _regions:
 		_sync_decoder_running(r)
 		rebuild_mesh(r)
+	changed.emit()
 
 
 ## A region's own decoder runs only while it is what the region shows.
@@ -961,6 +971,20 @@ func _uv_xform(r: Dictionary) -> Transform2D:
 
 func _apply_uv(r: Dictionary) -> void:
 	rebuild_mesh(r)
+	changed.emit()
+
+
+## The output basis changed size: the same masks on the new one. Each warp
+## follows its mask's box (_sync_warp_domain); content offsets are fractions of
+## that box already.
+func rescale(from: Vector2, to: Vector2) -> void:
+	output_size = to
+	for r in _regions:
+		var pts := PackedVector2Array()
+		for p: Vector2 in r["points"]:
+			pts.append(p * to / from)
+		r["points"] = pts
+		_apply_points(r)
 
 
 ## Rebuild a region's warped mesh. Cheap enough to call on any change (points,
@@ -1006,6 +1030,7 @@ func rebuild_region(i: int) -> void:
 	if i < 0 or i >= _regions.size():
 		return
 	rebuild_mesh(_regions[i])
+	changed.emit()
 
 
 func _apply_effect(r: Dictionary) -> void:

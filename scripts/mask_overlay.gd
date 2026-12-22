@@ -117,9 +117,14 @@ func save_debounced() -> void:
 	if _save_pending:
 		return
 	_save_pending = true
-	get_tree().create_timer(1.0).timeout.connect(func() -> void:
+	get_tree().create_timer(1.0).timeout.connect(save_pending)
+
+
+## A debounced save that is still waiting, now (a pause comes first).
+func save_pending() -> void:
+	if _save_pending:
 		_save_pending = false
-		save())
+		save()
 
 
 func load_saved() -> void:

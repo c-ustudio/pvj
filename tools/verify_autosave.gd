@@ -11,6 +11,13 @@ extends SceneTree
 ##   2. The autosave: on disk about 2 s after the last change, not before, in the
 ##      background; at most 5 s behind when the changes never stop; at once on
 ##      a pause.
+##   3. The global warp and the masks: saved as they change, without SAVE or
+##      DONE; ESC still goes back; a start alone, or the deck cutting, saves
+##      nothing; a file from before the live warp opens with slot 1.
+##   4. A display with another shape: warp and masks keep their place in the
+##      picture, there and back.
+##   5. Every file damaged at the next start: the .bak copies bring it all back;
+##      with those damaged too, the app starts fresh and keeps the files.
 ##
 ## Uses the demo clips. Every config file is put back as it was afterwards.
 
@@ -121,20 +128,58 @@ func _state(main: Node) -> Dictionary:
 		"ASCII": [main._ascii_columns, main._ascii_spacing, main._ascii_mode, main._ascii_text],
 		"effect sliders": main._fx_params,
 		"LFO sec/clip": main._lfo_sec_per_clip, "Random rate": main._random_interval_sec,
+		"warp": _warp_of(main), "warp slot": main._warp.current_slot(),
+		"masks": _masks_of(main),
 	}
+
+
+## Both as fractions of the output, rounded: px at 32 bits, there and back.
+func _warp_of(main: Node) -> String:
+	var cfg := ConfigFile.new()
+	main.quad_warp.save_to(cfg, "w", main._output_size())
+	return _rounded(cfg)
+
+
+func _masks_of(main: Node) -> String:
+	var all: ConfigFile = main._region_editor._fill()
+	var cfg := ConfigFile.new()
+	RegionEditor._copy_regions(all, cfg)
+	return _rounded(cfg)
+
+
+func _rounded(cfg: ConfigFile) -> String:
+	var out: PackedStringArray = []
+	for sec in cfg.get_sections():
+		for k in cfg.get_section_keys(sec):
+			var v: Variant = cfg.get_value(sec, k)
+			if v is PackedVector2Array:
+				var pts: Array = []
+				for p: Vector2 in v:
+					pts.append(p.snapped(Vector2(0.0001, 0.0001)))
+				# A mesh nobody touched is [] until it is loaded, then zeros.
+				v = [] if pts.all(func(p: Vector2) -> bool: return p == Vector2.ZERO) else pts
+			elif v is Rect2:
+				v = [v.position.snapped(Vector2(0.0001, 0.0001)), v.size.snapped(Vector2(0.0001, 0.0001))]
+			out.append("%s/%s=%s" % [sec, k, v])
+	return " ".join(out)
 
 
 func _compare(was: Dictionary, now: Dictionary) -> void:
 	for k: String in was:
-		_ok(var_to_str(was[k]) == var_to_str(now.get(k)), "%s comes back" % k,
-			"%s" % [now.get(k)] if var_to_str(was[k]) == var_to_str(now.get(k)) else "%s, was %s" % [now.get(k), was[k]])
+		var same := var_to_str(was[k]) == var_to_str(now.get(k))
+		_ok(same, "%s comes back" % k, str(now.get(k)).left(160) if same else "%s, was %s" % [now.get(k), was[k]])
 
 
 func _run() -> void:
 	_set_files_aside()
+	# A warp slot from a version without the live warp.
+	var old := ConfigFile.new()
+	old.set_value("slot_1", "corners", PackedVector2Array([Vector2(0.1, 0.1), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]))
+	old.save("user://warp.cfg")
 	var main: Node = await _boot()
 	_ok(main.clip_engine.clips.size() >= 4, "(setup) the deck has clips", "%d" % main.clip_engine.clips.size())
 	if _fails == 0:
+		await _check_mapping_clocks(main)
 		await _check_autosave(main)
 		await _check_round_trip(main)
 	_restore_files()
@@ -142,8 +187,11 @@ func _run() -> void:
 	quit(1 if _fails > 0 else 0)
 
 
-## A settings.cfg key as it is on the disk now (the .bak while there is no file).
+## A settings.cfg key as it is on the disk now; null while a write is running
+## (Windows can't rename over a file this test has open).
 func _on_disk(section: String, key: String) -> Variant:
+	if SafeFileS._task != -1:
+		return null
 	var cfg := ConfigFile.new()
 	cfg.load("user://settings.cfg")
 	return cfg.get_value(section, key, null)
@@ -178,8 +226,9 @@ func _check_autosave(main: Node) -> void:
 		main._random_interval_sec = 1.0 + 0.001 * n
 		main._settings_dirty = true
 		await process_frame
-		if n % 10 == 0 and _on_disk("deck", "random_sec") != seen:
-			seen = _on_disk("deck", "random_sec")
+		var now: Variant = _on_disk("deck", "random_sec") if n % 10 == 0 else null
+		if now != null and now != seen:
+			seen = now
 			saves += 1
 	_ok(saves == 1, "with changes that never stop it saves after 5 s", "%d saves in 5.6 s" % saves)
 
@@ -242,6 +291,7 @@ func _check_round_trip(main: Node) -> void:
 	main._set_ascii_text("ÑAM 42")
 	main._lfo_sec_per_clip = 1.25
 	main._random_interval_sec = 2.4
+	_change_mapping(main)
 	main._set_effect(_effect_index(main, "Feedback"))
 
 	main._save_settings()
@@ -254,10 +304,20 @@ func _check_round_trip(main: Node) -> void:
 	SafeFileS.save_cfg(cfg, "user://settings.cfg", true)
 	main._fx_params["HUD Rings"] = {"thickness": 0.03}
 
+	# The mapping has had no SAVE and no DONE: only the autosave writes it.
+	var t1 := Time.get_ticks_msec()
+	while (main._warp_clock.waiting or main._masks_clock.waiting) and Time.get_ticks_msec() - t1 < 5000:
+		await process_frame
+	_ok(not main._warp_clock.waiting and not main._masks_clock.waiting, "warp and masks were autosaved",
+		"%d ms" % (Time.get_ticks_msec() - t1))
+	SafeFileS.flush()
 	var was := _state(main)
 	await _kill(main)
 	main = await _boot()
 	_compare(was, _state(main))
+	var slots := ConfigFile.new()
+	slots.load("user://warp.cfg")
+	_ok(slots.get_value("slot_1", "corners")[0].is_equal_approx(Vector2(0.1, 0.1)), "the warp slots are left alone")
 	_ok(main._seq_drives(), "lane A's sequence is what drives the deck again")
 	_ok(main._lane_b_drives(), "lane B's too")
 	for fx: String in FX:
@@ -273,4 +333,142 @@ func _check_round_trip(main: Node) -> void:
 	cfg = ConfigFile.new()
 	SafeFileS.load_cfg(cfg, "user://settings.cfg")
 	_ok(int(cfg.get_value("receivers", "delay_ms", 0)) == 120, "a section this build doesn't know survives a save")
+	main._set_effect(_effect_index(main, "Feedback"))
+	main._save_all()
+	await _check_other_display(main)
 	await _kill(main)
+	await _check_damaged(was)
+
+
+## A keystone with a mesh, slot 4 armed; three masks with the editor open.
+func _change_mapping(main: Node) -> void:
+	main._enter_warp()
+	main.quad_warp.set_corner(0, Vector2(150, 90))
+	main.quad_warp.set_corner(2, Vector2(1800, 1010))
+	main.quad_warp.set_mesh_mode(true)
+	main.quad_warp.set_grid_size(4, 3)
+	main.quad_warp.set_control_point(5, main.quad_warp.control_point(5) + Vector2(31, -17))
+	for i in 3:
+		main._warp._cycle_slot()
+	main._warp._done_pressed()
+	var comp: RegionCompositor = main._region_comp
+	main._region_editor.set_active(true)
+	comp.add_region(PackedVector2Array([Vector2(200, 200), Vector2(900, 240), Vector2(860, 800), Vector2(180, 700)]))
+	comp.add_region(PackedVector2Array([Vector2(1100, 300), Vector2(1700, 300), Vector2(1400, 900)]))
+	comp.set_effect(0, 3)
+	comp.fit_warp_to_mask(0)
+	comp.rotate_region(1, 0.4, comp.region_centroid(1))
+	comp.set_content_scale(1, Vector2(1.5, 0.8))
+	comp.set_content_offset(1, Vector2(0.1, -0.05))
+	var clips: Array = main.clip_engine.clips
+	comp.add_to_list(1, clips[4])
+	comp.add_to_list(1, clips[5])
+	comp.step_clip(1, 1)
+
+
+# 3 ─────────────────────────────────────────────────────────────────────────
+func _check_mapping_clocks(main: Node) -> void:
+	_ok(main.quad_warp.corners[0].is_equal_approx(Vector2(192, 108)), "no live warp in the file: slot 1 is opened",
+		str(main.quad_warp.corners[0]))
+	var comp: RegionCompositor = main._region_comp
+	comp.set_source(main._source_texture())   # what every cut of the deck does
+	comp.set_checker(true)
+	comp.set_checker(false)
+	_ok(not main._warp_clock.waiting and not main._masks_clock.waiting, "a start, a cut and the CHECKER save nothing")
+
+	# ESC. The autosave has already written the edits it throws away.
+	var ed: RegionEditor = main._region_editor
+	comp.add_region(PackedVector2Array([Vector2(10, 10), Vector2(300, 10), Vector2(150, 200)]))   # before the editor opens
+	ed.set_active(true)
+	var before := _masks_of(main)
+	comp.set_points(0, PackedVector2Array([Vector2(500, 500), Vector2(900, 500), Vector2(700, 900)]))
+	comp.add_region(PackedVector2Array([Vector2(1000, 10), Vector2(1300, 10), Vector2(1150, 200)]))
+	ed.autosave()
+	SafeFileS.flush()
+	var disk := ConfigFile.new()
+	disk.load("user://regions.cfg")
+	_ok(int(disk.get_value("regions", "count")) == 2, "an edit is on disk with the mask editor still open")
+	ed._esc()
+	_ok(_masks_of(main) == before and comp.region_count() == 1, "ESC brings back the masks as they were when it opened")
+	SafeFileS.flush()
+	disk.load("user://regions.cfg")
+	_ok(int(disk.get_value("regions", "count")) == 1, "… on disk too")
+	ed.set_active(true)
+	comp.clear()
+	ed._done()
+	_ok(comp.region_count() == 0, "(setup) no masks")
+
+
+# 4 ─────────────────────────────────────────────────────────────────────────
+func _check_other_display(main: Node) -> void:
+	var warp := _warp_of(main)
+	var masks := _masks_of(main)
+	main._tex_output_active = true
+	main._hdmi = FakeHdmi.new()
+	main._on_texture_output_ready(1280, 800)
+	_ok(main._output_size() == Vector2(1280, 800), "(setup) the output follows a 1280x800 projector", str(main._output_size()))
+	_ok(_warp_of(main) == warp, "the warp keeps its place in the picture")
+	_ok(_masks_of(main) == masks, "the masks keep theirs")
+	main._save_all()
+	main._on_texture_output_ready(1920, 1080)
+	_ok(_warp_of(main) == warp and _masks_of(main) == masks, "and back on a 16:9 one")
+	main._save_all()
+	main._tex_output_active = false
+	main._hdmi = null
+	await _frames(2)
+
+
+## Stands in for the PocketVJPresentation plugin: takes every call.
+class FakeHdmi:
+	func setSourceTexture(_id: int, _w: int, _h: int) -> void:
+		pass
+
+
+# 5 ─────────────────────────────────────────────────────────────────────────
+func _check_damaged(was: Dictionary) -> void:
+	var files := ["settings.cfg", "sequence.tres", "sequence_b.tres", "regions.cfg", "warp.cfg"]
+	# One more save of the same state, so the .bak copies hold it too.
+	for f: String in files:
+		SafeFileS.save_text(FileAccess.get_file_as_string("user://" + f), "user://" + f, true)
+	for f: String in files:
+		var torn := FileAccess.get_file_as_bytes("user://" + f)
+		_put("user://" + f, torn.slice(0, torn.size() / 2))
+	var main: Node = await _boot()
+	_compare(was, _state(main))
+	var notices := _notices()
+	_ok(notices.size() == files.size() and notices[0].ends_with("LAST GOOD COPY RESTORED"), "one notice per file", str(notices))
+	await _kill(main)
+
+	for f: String in files:
+		_put("user://" + f, PackedByteArray())
+		_put("user://" + f + ".bak", "[half".to_utf8_buffer())
+	main = await _boot()
+	main._ensure_lane_b_model()   # read when lane B is first used, not at a start without it
+	notices = _notices()
+	_ok(notices.size() == files.size() and notices[0].ends_with("STARTED FRESH, OLD FILE KEPT"),
+		"with the .bak copies damaged too it starts, fresh, and says so", str(notices))
+	_ok(main._region_comp.region_count() == 0 and not main._lane_a.auto and main._fx_params.is_empty(), "… with the defaults")
+	main._save_all()
+	var kept := 0
+	for f in DirAccess.get_files_at("user://"):
+		if f.contains(".damaged-"):
+			kept += 1
+			DirAccess.remove_absolute("user://" + f)
+	_ok(kept == files.size() * 3, "… and every damaged file is still there", "%d" % kept)
+	await _kill(main)
+
+
+func _put(path: String, bytes: PackedByteArray) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_buffer(bytes)
+	f.close()
+
+
+func _notices() -> PackedStringArray:
+	var out: PackedStringArray = []
+	while true:
+		var n: String = SafeFileS.take_notice()
+		if n == "":
+			return out
+		out.append(n)
+	return out
