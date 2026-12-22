@@ -114,6 +114,7 @@ var _manual_intensity: float = 1.0
 
 # --- Settings persistence (user://settings.cfg) ---------------------------
 const SETTINGS_PATH := "user://settings.cfg"
+const SafeFileS := preload("res://core/safe_file.gd")
 var _settings_dirty: bool = false
 var _thumbs_prewarmed: bool = false     ## one-shot guard for the Step-2 thumb pre-warm
 var _settings_accum: float = 0.0
@@ -1477,6 +1478,7 @@ func _process(delta: float) -> void:
 		_refresh_output_texture()
 
 	_rec_poll(delta)
+	_show_save_notice(delta)
 
 	# PERFORMANCE: this runs at 60 Hz behind live video decode, so everything here
 	# is change-gated — a write only happens when the value actually moved. The
@@ -2995,7 +2997,7 @@ func _push_perf_lane_b() -> void:
 ## connected unconditionally — link or not). Lane B on a stream routes to that
 ## stream's instrument instead: the same N4 law as the sequence strip's LOAD.
 func _on_perf_slot(lane: int, slot: int) -> void:
-	if not FileAccess.file_exists(_slot_path(slot)):
+	if not SafeFileS.exists(_slot_path(slot)):
 		_perf_strip.flash("SLOT %d EMPTY" % slot)
 		return
 	if lane == 1:
@@ -8528,10 +8530,9 @@ func _ensure_lane_b_model() -> void:
 	if _lane_b_model_loaded:
 		return
 	_lane_b_model_loaded = true
-	if FileAccess.file_exists(SEQUENCE_B_PATH):
-		var res := ResourceLoader.load(SEQUENCE_B_PATH) as Sequence
-		if res != null:
-			_lane_b.sequence = res
+	var res := Sequence.load_file(SEQUENCE_B_PATH)
+	if res != null:
+		_lane_b.sequence = res
 	_lane_b.sequence.changed.connect(_save_sequence_b)
 	_lane_b.sequence.changed.connect(_push_grid_decks)   # the B badges follow the pattern
 	_lane_b.sequence.changed.connect(func() -> void:
@@ -8952,7 +8953,7 @@ func _set_lane_b_auto(on: bool) -> void:
 
 
 func _save_sequence_b() -> void:
-	ResourceSaver.save(_lane_b.sequence, SEQUENCE_B_PATH)
+	_lane_b.sequence.save_file(SEQUENCE_B_PATH)
 
 
 ## A lane skipped a cut (cue not warm). Make it VISIBLE — silent skipping at a
@@ -10508,14 +10509,14 @@ func _remove_clip_file(id: String, path: String) -> void:
 ## clips that left on purpose (REMOVE, a removed folder).
 func _save_playlist_order(drop: PackedStringArray = PackedStringArray()) -> void:
 	var cfg := ConfigFile.new()
-	cfg.load(PLAYLIST_PATH)   # keep "live"; a missing file is fine
+	SafeFileS.load_cfg(cfg, PLAYLIST_PATH)   # keep "live"; a missing file is fine
 	var names: PackedStringArray = []
 	for p: String in clip_engine.clips:
 		names.append(Storage.rel(p))   # relative keys, as _load_playlist_order expects
 	names = Storage.keep_unresolved(clip_engine.clips_dir, names,
 		cfg.get_value("playlist", "order", PackedStringArray()), drop)
 	cfg.set_value("playlist", "order", names)
-	cfg.save(PLAYLIST_PATH)
+	SafeFileS.save_cfg(cfg, PLAYLIST_PATH)
 
 
 # Persist the live subset to playlist.cfg.
@@ -10529,7 +10530,7 @@ func _save_playlist_order(drop: PackedStringArray = PackedStringArray()) -> void
 # Missing clips keep their keys (the merge in _save_playlist_order).
 func _save_playlist_live(drop: PackedStringArray = PackedStringArray()) -> void:
 	var cfg := ConfigFile.new()
-	cfg.load(PLAYLIST_PATH)   # keep "order"; a missing file is fine (stays empty)
+	SafeFileS.load_cfg(cfg, PLAYLIST_PATH)   # keep "order"; a missing file is fine (stays empty)
 	if clip_engine.live_set.is_empty():
 		# Nothing parked. The ABSENCE of the key is what means "all live" to
 		# _load_playlist_order, so this must erase rather than write an empty list.
@@ -10543,7 +10544,7 @@ func _save_playlist_live(drop: PackedStringArray = PackedStringArray()) -> void:
 		names = Storage.keep_unresolved(clip_engine.clips_dir, names,
 			cfg.get_value("playlist", "live", PackedStringArray()), drop)
 		cfg.set_value("playlist", "live", names)
-	cfg.save(PLAYLIST_PATH)
+	SafeFileS.save_cfg(cfg, PLAYLIST_PATH)
 
 
 # Grid long-press starts a grab (Step 6): float a proxy that follows the finger,
@@ -10799,10 +10800,9 @@ func _on_seq_slot_selected(index: int) -> void:
 # --- Sequence persistence (Step 5; SessionStore takes this over later) ----
 
 func _load_sequence() -> void:
-	if FileAccess.file_exists(SEQUENCE_PATH):
-		var res := ResourceLoader.load(SEQUENCE_PATH) as Sequence
-		if res != null:
-			_lane_a.sequence = res
+	var res := Sequence.load_file(SEQUENCE_PATH)
+	if res != null:
+		_lane_a.sequence = res
 	# Persist on every model change (append/insert/move/remove/shuffle) — the model
 	# only mutates on discrete edits, never per drag-frame, so this is a cheap write.
 	_lane_a.sequence.changed.connect(_save_sequence)
@@ -10816,7 +10816,7 @@ func _load_sequence() -> void:
 
 
 func _save_sequence() -> void:
-	ResourceSaver.save(_lane_a.sequence, SEQUENCE_PATH)
+	_lane_a.sequence.save_file(SEQUENCE_PATH)
 
 
 # The arrangement was edited. Only matters while the sequence is driving — otherwise
@@ -10841,14 +10841,9 @@ func _refresh_slot_labels() -> void:
 	var labels := PackedStringArray()
 	var exists: Array[bool] = []
 	for n: int in range(1, SEQ_SLOT_COUNT + 1):
-		var p := _slot_path(n)
-		var lbl := ""
-		var has := FileAccess.file_exists(p)
-		if has:
-			var res := ResourceLoader.load(p) as Sequence
-			lbl = res.label if res != null else ""
-		labels.append(lbl)
-		exists.append(has)
+		var res := Sequence.load_file(_slot_path(n))
+		labels.append(res.label if res != null else "")
+		exists.append(res != null)
 	if _seq_strip != null:
 		_seq_strip.set_slot_labels(labels)
 	# PerfStrip reads the SAME bank: A3 and B3 load one saved pattern into two
@@ -10860,14 +10855,10 @@ func _refresh_slot_labels() -> void:
 # Save the CURRENT arrangement to a numbered slot, as an independent snapshot (a
 # duplicate, so the slot's label doesn't leak onto the live working sequence).
 func _on_seq_save_slot(slot: int, label: String) -> void:
-	DirAccess.make_dir_recursive_absolute(SEQUENCES_DIR)
 	var snap := Sequence.new()
 	snap.entries = _lane_for_strip().sequence.entries.duplicate()
 	snap.label = label
-	var err := ResourceSaver.save(snap, _slot_path(slot))
-	if err != OK:
-		_seq_strip.flash("SLOT %d SAVE FAILED" % slot)
-		return
+	snap.save_file(_slot_path(slot))   # a save that fails says so (_show_save_notice)
 	_refresh_slot_labels()
 	var suffix := " · %s" % label.to_upper() if label != "" else ""
 	_seq_strip.flash("SAVED SLOT %d%s" % [slot, suffix])
@@ -10883,10 +10874,7 @@ func _on_seq_load_menu() -> void:
 	var rows: Array = []
 	var armed := _seq_strip.current_slot()
 	for n: int in range(1, SEQ_SLOT_COUNT + 1):
-		var p := _slot_path(n)
-		var res: Sequence = null
-		if FileAccess.file_exists(p):
-			res = ResourceLoader.load(p, "", ResourceLoader.CACHE_MODE_IGNORE) as Sequence
+		var res := Sequence.load_file(_slot_path(n))
 		var mark := "▶ " if n == armed else "  "
 		if res == null:
 			rows.append({"text": "%s%d   EMPTY" % [mark, n], "enabled": false, "marked": n == armed})
@@ -10924,15 +10912,10 @@ func _on_seq_load_slot(slot: int) -> void:
 ## and a remote seq verb (N4) share this path. Strip touches are guarded: a
 ## remote ask can land before the strip has ever been built.
 func _load_seq_slot_into(L: SeqLane, slot: int, force: bool = false) -> void:
-	var p := _slot_path(slot)
-	if not FileAccess.file_exists(p):
-		if _seq_strip != null:
-			_seq_strip.flash("SLOT %d EMPTY" % slot)
-		return
-	var res := ResourceLoader.load(p, "", ResourceLoader.CACHE_MODE_IGNORE) as Sequence
+	var res := Sequence.load_file(_slot_path(slot))
 	if res == null:
 		if _seq_strip != null:
-			_seq_strip.flash("SLOT %d UNREADABLE" % slot)
+			_seq_strip.flash("SLOT %d EMPTY" % slot)
 		return
 	# Skip entries whose id no longer resolves to a present clip.
 	var kept: Array[String] = []
@@ -10980,13 +10963,13 @@ func _load_seq_slot_into(L: SeqLane, slot: int, force: bool = false) -> void:
 # mid-set can't wipe an arrangement. Empty slot = nothing to do.
 func _on_seq_clear_slot(slot: int) -> void:
 	var p := _slot_path(slot)
-	if not FileAccess.file_exists(p):
+	if not SafeFileS.exists(p):
 		_seq_strip.flash("SLOT %d EMPTY" % slot)
 		return
 	var dlg := M8Dialog.confirm(_chrome_layer, "CLEAR SLOT %d" % slot,
 		"Delete the saved arrangement in slot %d? The working sequence is untouched." % slot,
 		"DELETE", func() -> void:
-			DirAccess.remove_absolute(p)
+			SafeFileS.remove(p)
 			_refresh_slot_labels()   # clears the stale label from the field
 			_seq_strip.flash("CLEARED SLOT %d" % slot),
 		M8Dialog.M8_RED)
@@ -11052,7 +11035,7 @@ func _on_local_clip_imported(local_path: String) -> void:
 # name from an older save is resolved into a sub-folder too) onto the engine.
 func _load_playlist_order() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(PLAYLIST_PATH) != OK:
+	if SafeFileS.load_cfg(cfg, PLAYLIST_PATH) != OK:
 		return
 	var names: PackedStringArray = cfg.get_value("playlist", "order", PackedStringArray())
 	if not names.is_empty():
@@ -11275,6 +11258,7 @@ var _splash_tween: Tween = null
 
 func _build_splash() -> void:
 	var layer := CanvasLayer.new()
+	_splash_layer = layer
 	layer.layer = 128                       # above all other UI
 	add_child(layer)
 
@@ -11636,9 +11620,9 @@ func _save_settings() -> void:
 	# LOAD FIRST, then overwrite. A fresh ConfigFile writes ONLY the keys below,
 	# so every key this function doesn't know about is dropped on the next save —
 	# which is how settings.cfg has been clobbered before. The error is ignored on
-	# purpose: first run has no file, and an unreadable one must not block the
-	# save. Every key set below is overwritten anyway, so nothing stale survives.
-	cfg.load(SETTINGS_PATH)
+	# purpose: first run has no file, and an unreadable one is set aside, not
+	# written over (SafeFile). Every key set below is overwritten anyway.
+	SafeFileS.load_cfg(cfg, SETTINGS_PATH)
 	cfg.set_value("deck", "mode", _mode)
 	cfg.set_value("deck", "bpm", BeatClock.bpm)
 	cfg.set_value("deck", "effect", _effect_index)
@@ -11760,12 +11744,28 @@ func _save_settings() -> void:
 	cfg.set_value("slitscan", "span", _slitscan_span)
 	cfg.set_value("solarize", "mode", _solarize_mode)
 	cfg.set_value("solarize", "threshold", _solarize_threshold)
-	cfg.save(SETTINGS_PATH)
+	SafeFileS.save_cfg(cfg, SETTINGS_PATH, true)
+
+
+## A file that came back damaged, or a save that failed (SafeFile): one line
+## each on the deck, once the splash is gone.
+func _show_save_notice(delta: float) -> void:
+	_notice_wait -= delta
+	if _notice_wait > 0.0 or is_instance_valid(_splash_layer):
+		return
+	var line: String = SafeFileS.take_notice()
+	if line != "":
+		_notice_wait = NOTICE_SECS
+		_flash_status(line, NOTICE_SECS)
+
+const NOTICE_SECS := 5.0
+var _notice_wait := 0.0
+var _splash_layer: CanvasLayer = null
 
 
 func _load_settings() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(SETTINGS_PATH) != OK:
+	if SafeFileS.load_cfg(cfg, SETTINGS_PATH) != OK:
 		return   # first run — keep defaults
 	_mode = clampi(int(cfg.get_value("deck", "mode", _mode)), 0, MODE_NAMES.size() - 1)
 	BeatClock.set_bpm(float(cfg.get_value("deck", "bpm", BeatClock.bpm)))   # setter clamps
@@ -12088,11 +12088,11 @@ func _on_clip_failed(path: String) -> void:
 	_flash_status("CAN'T PLAY %s — SKIPPED" % path.get_file().get_basename().to_upper())
 
 
-func _flash_status(text: String) -> void:
+func _flash_status(text: String, secs: float = 2.5) -> void:
 	status.visible = true
 	status.text = text   # callers pass UPPERCASE; filenames keep their own case
 	_status_token += 1
 	var token := _status_token
-	await get_tree().create_timer(2.5).timeout
+	await get_tree().create_timer(secs).timeout
 	if token == _status_token:
 		status.visible = false

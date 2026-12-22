@@ -22,6 +22,7 @@ extends ColorRect
 ## each other.
 
 const SAVE_PATH := "user://regions.cfg"
+const SafeFileS := preload("res://core/safe_file.gd")
 const FIT_NAMES: Array[String] = ["STRETCH", "FIT", "FILL"]
 const IMAGE_EXTS: Array[String] = ["png", "jpg", "jpeg", "webp", "bmp"]
 
@@ -103,12 +104,12 @@ func _push_params() -> void:
 
 func save() -> void:
 	var cfg := ConfigFile.new()
-	cfg.load(SAVE_PATH)         # keep the region_N sections; ignore "file missing"
+	SafeFileS.load_cfg(cfg, SAVE_PATH)   # keep the region_N sections; ignore "file missing"
 	cfg.set_value("raster_mask", "path", mask_path)
 	cfg.set_value("raster_mask", "invert", invert)
 	cfg.set_value("raster_mask", "opacity", opacity)
 	cfg.set_value("raster_mask", "fit", fit_mode)
-	cfg.save(SAVE_PATH)
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
 
 
 ## Debounced save for slider-driven changes (opacity emits on every step).
@@ -123,7 +124,7 @@ func save_debounced() -> void:
 
 func load_saved() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) != OK:
+	if SafeFileS.load_cfg(cfg, SAVE_PATH) != OK:
 		return
 	invert = bool(cfg.get_value("raster_mask", "invert", false))
 	opacity = float(cfg.get_value("raster_mask", "opacity", 1.0))

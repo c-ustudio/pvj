@@ -8,7 +8,7 @@ extends SceneTree
 ##      bytes are kept under another name and a later save leaves them alone.
 ##   3. No good .bak: the load fails, both files are kept, saving works again.
 ##   4. A missing file is a first run: no notice.
-##   5. A kill between the two renames loses nothing.
+##   5. A kill just before the rename, or during the write, loses nothing.
 ##   6. Files from older versions load; sections nobody wrote survive.
 ##   7. Background saves: a queued one is what a load sees; the newest wins.
 ##   8. A write that can't happen keeps the old file, says so once, retries.
@@ -164,8 +164,8 @@ func _run() -> void:
 	p = DIR.path_join("kill/warp.cfg")
 	SafeFileS.save_cfg(_cfg(1), p, true)
 	SafeFileS.save_cfg(_cfg(2), p, true)
-	DirAccess.rename_absolute(p, p + ".tmp")   # killed after file → .bak (1), before .tmp (2) → file
-	_ok(_v(p) == 2 and FileAccess.file_exists(p) and _drain_notices().is_empty(), "killed between the renames: the new save is picked up", str(_v(p)))
+	DirAccess.rename_absolute(p, p + ".tmp")   # a whole .tmp, no file, and the older .bak
+	_ok(_v(p) == 2 and FileAccess.file_exists(p) and _drain_notices().is_empty(), "killed just before the rename: the new save is picked up", str(_v(p)))
 	SafeFileS.save_cfg(_cfg(3), p, true)
 	_put(p + ".tmp", _bytes(p).slice(0, 30))   # killed while writing the .tmp
 	_ok(_v(p) == 3 and _drain_notices().is_empty(), "killed during the write: the old file is untouched")

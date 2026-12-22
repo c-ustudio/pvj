@@ -37,6 +37,7 @@ signal state_changed
 signal warp_region_requested(index: int)
 
 const SAVE_PATH := "user://regions.cfg"
+const SafeFileS := preload("res://core/safe_file.gd")
 ## MASK SETS: whole mappings kept by number — one per venue or object. A set is
 ## the [regions] + [region_N] sections of regions.cfg, copied out; the image
 ## mask and the guides choice are not part of it.
@@ -673,9 +674,9 @@ func _toggle_guides() -> void:
 		else "PROJECTOR SHOWS THE PICTURE ONLY — GUIDES STAY ON THE PHONE"
 	# Merge, never fresh-write (see _save): only this one key changes.
 	var cfg := ConfigFile.new()
-	cfg.load(SAVE_PATH)
+	SafeFileS.load_cfg(cfg, SAVE_PATH)
 	cfg.set_value("guides", "projector", projector_guides)
-	cfg.save(SAVE_PATH)
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
 
 
 ## CHECKER: every mask shows a black/white board through its own warp instead
@@ -1152,7 +1153,7 @@ func _set_path(n: int) -> String:
 ## How many masks set `n` holds; -1 = the slot is empty.
 func set_count_of(n: int) -> int:
 	var cfg := ConfigFile.new()
-	if cfg.load(_set_path(n)) != OK:
+	if SafeFileS.load_cfg(cfg, _set_path(n)) != OK:
 		return -1
 	return int(cfg.get_value("regions", "count", 0))
 
@@ -1201,17 +1202,18 @@ func _ask_load_set(n: int) -> void:
 func save_set(n: int) -> bool:
 	_save()
 	var src := ConfigFile.new()
-	if src.load(SAVE_PATH) != OK:
+	if SafeFileS.load_cfg(src, SAVE_PATH) != OK:
 		return false
 	var out := ConfigFile.new()
+	SafeFileS.load_cfg(out, _set_path(n))
+	for sec in out.get_sections():
+		if sec == "regions" or sec.begins_with("region_"):
+			out.erase_section(sec)
 	for sec in src.get_sections():
 		if sec == "regions" or sec.begins_with("region_"):
 			for k in src.get_section_keys(sec):
 				out.set_value(sec, k, src.get_value(sec, k))
-	DirAccess.make_dir_recursive_absolute(SETS_DIR)
-	if out.save(_set_path(n)) != OK:
-		_hint.text = "COULD NOT SAVE SET %d" % n
-		return false
+	SafeFileS.save_cfg(out, _set_path(n))   # a save that fails says so (SafeFile's notices)
 	_hint.text = "SET %d SAVED · %d MASKS" % [n, comp.region_count()]
 	_refresh_sets()
 	return true
@@ -1222,17 +1224,17 @@ func save_set(n: int) -> bool:
 ## ordinary loader rebuilds the masks from it — one loader, one format.
 func load_set(n: int) -> bool:
 	var src := ConfigFile.new()
-	if src.load(_set_path(n)) != OK:
+	if SafeFileS.load_cfg(src, _set_path(n)) != OK:
 		return false
 	var cfg := ConfigFile.new()
-	cfg.load(SAVE_PATH)
+	SafeFileS.load_cfg(cfg, SAVE_PATH)
 	for sec in cfg.get_sections():
 		if sec == "regions" or sec.begins_with("region_"):
 			cfg.erase_section(sec)
 	for sec in src.get_sections():
 		for k in src.get_section_keys(sec):
 			cfg.set_value(sec, k, src.get_value(sec, k))
-	cfg.save(SAVE_PATH)
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
 	_do_clear()
 	load_saved()
 	_sets.visible = false
@@ -1616,7 +1618,7 @@ func _save() -> void:
 	# see MaskOverlay) — a fresh ConfigFile here would wipe it on every DONE.
 	# This file has been clobbered twice (autoload wipe, _save() fresh-write);
 	# every writer merges, never fresh-writes.
-	cfg.load(SAVE_PATH)
+	SafeFileS.load_cfg(cfg, SAVE_PATH)
 	var sz := _out_size()
 	cfg.set_value("regions", "count", comp.region_count())
 	cfg.set_value("regions", "follow_deck", comp.follow_deck_all)
@@ -1683,7 +1685,7 @@ func _save() -> void:
 	while cfg.has_section("region_%d" % stale):
 		cfg.erase_section("region_%d" % stale)
 		stale += 1
-	cfg.save(SAVE_PATH)
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
 
 
 ## After a region is loaded: when any key it stored does not resolve (a clip
@@ -1732,7 +1734,7 @@ func _keep_missing_keys(i: int, clip_key: String, names: PackedStringArray) -> A
 ## Restore saved regions. Call deferred so normalized points map to real px.
 func load_saved() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) != OK:
+	if SafeFileS.load_cfg(cfg, SAVE_PATH) != OK:
 		return
 	projector_guides = bool(cfg.get_value("guides", "projector", true))
 	var sz := _out_size()

@@ -4,8 +4,8 @@ extends RefCounted
 ## core/storage.gd: `const SafeFileS := preload("res://core/safe_file.gd")`
 ## also works for scripts compiled under --script.
 ##
-## WRITE  text → <file>.tmp → fsync → <file> becomes <file>.bak → .tmp becomes
-##        <file>. A kill at any point leaves the old file, the new one, or both.
+## WRITE  text → <file>.tmp → fsync → <file> copied to <file>.bak → .tmp renamed
+##        over <file>. A kill at any point leaves the old file or the new one.
 ## LOAD   a file that is empty, torn or won't parse is renamed to
 ##        <file>.damaged-<time> (never deleted, never written over) and the
 ##        .bak takes its place; with no good .bak either, the load fails and
@@ -193,14 +193,15 @@ static func _commit(path: String, text: String) -> String:
 	_mx.unlock()
 	if not known:
 		_settle(ConfigFile.new(), path, false)
+	# A copy, not a rename: `path` is then never missing, not even for a moment.
 	if FileAccess.file_exists(path):
-		err = DirAccess.rename_absolute(path, path + BAK)
+		err = DirAccess.copy_absolute(path, path + BAK)
 		if err != OK:
 			return "cannot keep the old file (%s)" % error_string(err)
 	err = DirAccess.rename_absolute(tmp, path)
 	if err != OK:
 		return "cannot rename the temp file (%s)" % error_string(err)
-	_sync(path.get_base_dir())   # the renames themselves
+	_sync(path.get_base_dir())   # the rename itself
 	_mx.lock()
 	_good[path] = true
 	_mx.unlock()
@@ -215,8 +216,9 @@ static func _sync(path: String) -> void:
 # --- reading ---------------------------------------------------------------
 
 ## Leaves a readable file at `path` if there is any way to, and loads it.
-## `use_tmp`: with no file, a complete .tmp is the save a kill caught between
-## its two renames — newer than the .bak. (Not when that .tmp is being written.)
+## `use_tmp`: with no file, a complete .tmp is a save killed just before its
+## rename (a first save; or Windows, where the rename removes the old file
+## first) — newer than the .bak. (Not while that .tmp is being written.)
 static func _settle(cfg: ConfigFile, path: String, use_tmp: bool = true) -> Error:
 	if use_tmp and not FileAccess.file_exists(path) and FileAccess.file_exists(path + TMP):
 		var t: Variant = _read(path + TMP)

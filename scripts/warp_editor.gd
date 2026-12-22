@@ -66,6 +66,7 @@ signal state_changed
 signal camera_requested
 
 const SAVE_PATH := "user://warp.cfg"
+const SafeFileS := preload("res://core/safe_file.gd")
 const SLOT_COUNT := 6
 const GRAB_RADIUS := 150.0     ## touch grab radius CEILING (~250 device px)
 const MIN_GRAB := 44.0         ## …and its floor, so a dense lattice stays finger-sized
@@ -1161,18 +1162,18 @@ func _out_size() -> Vector2:
 
 func save_slot(slot: int) -> void:
 	var cfg := ConfigFile.new()
-	cfg.load(SAVE_PATH)   # keep other slots; ignore "file missing"
+	SafeFileS.load_cfg(cfg, SAVE_PATH)   # keep other slots; ignore "file missing"
 	# One serializer, shared with per-region warps in regions.cfg (WarpSurface):
 	# same keys, same normalization against the output size. Slots keep the
 	# UNPREFIXED names they have carried since S19, so the on-disk format of
 	# warp.cfg is byte-for-byte what it was — no migration.
 	surface.save_to(cfg, "slot_%d" % slot, _out_size())
-	cfg.save(SAVE_PATH)
+	SafeFileS.save_cfg(cfg, SAVE_PATH)
 
 
 func load_slot(slot: int) -> bool:
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) != OK:
+	if SafeFileS.load_cfg(cfg, SAVE_PATH) != OK:
 		return false
 	# False = no such slot. A pre-S19 slot has "corners" but no mesh keys and
 	# comes back as a flat 2x2 / mesh off, which renders through the identical

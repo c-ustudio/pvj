@@ -47,6 +47,7 @@ const SCHEME := "saf://"
 const APP_CLIPS := "user://clips"
 const MASK_DIR := "user://masks"
 const CFG_PATH := "user://storage.cfg"
+const SafeFileS := preload("res://core/safe_file.gd")
 ## The demo clips that ship inside the build (the presets' include_filter
 ## packs demo_clips/*.mp4). GoZen plays FILES and a pack entry is not one, so:
 ## on the first launch they are copied into APP_CLIPS, and a new install opens
@@ -115,7 +116,7 @@ func _ready() -> void:
 	var cfg := ConfigFile.new()
 	var recorded := ""   ## the tree an older build linked, as storage.cfg recorded it
 	var recorded_label := ""
-	if cfg.load(CFG_PATH) == OK:
+	if SafeFileS.load_cfg(cfg, CFG_PATH) == OK:
 		_setup_done = bool(cfg.get_value("storage", "setup_done", false))
 		_demo_installed = bool(cfg.get_value("storage", "demo_installed", false))
 		_clips_missing = bool(cfg.get_value("storage", "clips_missing", false))
@@ -133,7 +134,7 @@ func _ready() -> void:
 			if _plugin != null:
 				_plugin.setFakeFreeMb(int(cfg.get_value("debug", "fake_free_mb", -1)))
 			cfg.erase_section("debug")
-			cfg.save(CFG_PATH)
+			SafeFileS.save_cfg(cfg, CFG_PATH, true)
 	if _layout == 0:
 		_snapshot()
 	_apply_restore_stage()
@@ -260,6 +261,7 @@ const RESTORE_STAGE := "user://restore_stage"
 ## settings into one zip the performer keeps (StoragePlugin.saveSetup). No clips,
 ## and not storage.cfg (which library this phone uses is not a setup).
 func save_setup() -> bool:
+	SafeFileS.flush()   # the zip reads the files, not the queue
 	if _plugin == null:
 		return false
 	var files: Array = []
@@ -299,6 +301,10 @@ func _apply_restore_stage() -> void:
 	for rel: String in _stage_files(RESTORE_STAGE, ""):
 		var dst := "user://".path_join(rel)
 		DirAccess.make_dir_recursive_absolute(dst.get_base_dir())
+		if rel.get_extension() in ["cfg", "tres"]:
+			if SafeFileS.adopt(RESTORE_STAGE.path_join(rel), dst) == OK:   # the replaced file stays as .bak
+				n += 1
+			continue
 		if FileAccess.file_exists(dst):
 			DirAccess.remove_absolute(dst)
 		if DirAccess.rename_absolute(RESTORE_STAGE.path_join(rel), dst) == OK:
@@ -1100,14 +1106,18 @@ static func _remove_where(dir: String, pred: Callable, out: Dictionary) -> void:
 
 
 ## A mask image is in use when a saved mask config names it: regions.cfg (its
-## [raster_mask] path — the only place an image is referenced), the layout-2
-## snapshot of it, and the mask sets (generous: they hold region sections
-## today). Matched by file name in the text, so an absolute path from a restore
-## still counts.
+## [raster_mask] path — the only place an image is referenced), its .bak and any
+## damaged copy set aside (SafeFile), the layout-2 snapshot of it, and the mask
+## sets (generous: they hold region sections today). Matched by file name in the
+## text, so an absolute path from a restore still counts.
 func _mask_in_use(file_name: String) -> bool:
 	if _mask_refs == "":
-		var text := FileAccess.get_file_as_string("user://regions.cfg") \
-			+ FileAccess.get_file_as_string(SNAPSHOT_DIR.path_join("regions.cfg"))
+		SafeFileS.flush()
+		var text := FileAccess.get_file_as_string(SNAPSHOT_DIR.path_join("regions.cfg"))
+		for f in DirAccess.get_files_at("user://"):
+			if f.begins_with("regions.cfg"):
+				# Not get_file_as_string: a damaged copy need not be UTF-8.
+				text += FileAccess.get_file_as_bytes("user://".path_join(f)).get_string_from_ascii()
 		var d := DirAccess.open("user://mask_sets")
 		if d != null:
 			for f in d.get_files():
@@ -1225,6 +1235,7 @@ func _save() -> void:
 	# next to the grant it belongs to, and this file records it with the rest
 	# of the app's settings (and whether the first-run prompt was answered).
 	var cfg := ConfigFile.new()
+	SafeFileS.load_cfg(cfg, CFG_PATH)   # keep what this version doesn't know
 	cfg.set_value("storage", "setup_done", _setup_done)
 	cfg.set_value("storage", "demo_installed", _demo_installed)
 	cfg.set_value("storage", "folder_uri", _tree_uri)
@@ -1235,4 +1246,14 @@ func _save() -> void:
 	cfg.set_value("storage", "copy_offered", _copy_offered)
 	cfg.set_value("storage", "old_folder_label", _old_label)
 	cfg.set_value("storage", "old_folder_notice", _old_notice)
-	cfg.save(CFG_PATH)
+	# Now, not queued: the layout steps that follow a flag depend on it.
+	SafeFileS.save_cfg(cfg, CFG_PATH, true)
+
+
+func _process(_delta: float) -> void:
+	SafeFileS.tick()
+
+
+## Quit and restart: whatever is still queued.
+func _exit_tree() -> void:
+	SafeFileS.flush()
