@@ -115,9 +115,16 @@ var _manual_intensity: float = 1.0
 # --- Settings persistence (user://settings.cfg) ---------------------------
 const SETTINGS_PATH := "user://settings.cfg"
 const SafeFileS := preload("res://core/safe_file.gd")
-var _settings_dirty: bool = false
+var _settings_clock := SaveClock.new(5.0)   ## see _autosave
+var _settings_dirty: bool:              ## set it on every change worth keeping
+	get:
+		return _settings_clock.waiting
+	set(on):
+		if on:
+			_settings_clock.touch()
+		else:
+			_settings_clock.take()
 var _thumbs_prewarmed: bool = false     ## one-shot guard for the Step-2 thumb pre-warm
-var _settings_accum: float = 0.0
 var _saved_clip_index: int = 0
 var _saved_clip_key: String = ""     ## [deck] clip_key — wins over the index when it resolves
 
@@ -1593,7 +1600,7 @@ func _process(delta: float) -> void:
 	_tick_xfade(delta)         # XF2 fade animation; returns on the first line while idle
 	_drive_playback_speed()
 	_update_seq_playhead()
-	_flush_settings(delta)
+	_autosave(delta)
 
 
 # Drive the sequence strip's playhead (Step 7) — only while auto-advance is on and
@@ -3185,6 +3192,7 @@ func _on_texture_output_lost() -> void:
 	# Kotlin already stopped blitting; nothing to tear down here. The hotplug
 	# listener rebuilds on replug and ready fires again.
 	print("[hdmi] texture output lost (unplug/background)")
+	_save_all(false)
 	_flash_status("HDMI OUTPUT LOST")
 
 
@@ -9639,7 +9647,8 @@ func _on_copy_finished(res: Dictionary) -> void:
 func _ask_restart(body: String, title: String = "COPIED INTO PVJ") -> void:
 	var dlg := M8Dialog.confirm(_chrome_layer, title, body + "\n\nRESTART NOW stops the deck.",
 		"RESTART NOW", func() -> void:
-			_save_settings()
+			_settings_dirty = true
+			_save_all()
 			print("[storage] restart for the new library")
 			OS.set_restart_on_exit(true)
 			get_tree().quit(),
@@ -9788,7 +9797,8 @@ func _remove_folder(folder: String) -> void:
 ## SAVE SETUP…: sequences, slots, masks, warp, calibration and settings into one
 ## zip (no clips) — what survives an uninstall (§E2).
 func _save_setup() -> void:
-	_save_settings()   # the zip carries what is on screen now
+	_settings_dirty = true
+	_save_all()   # the zip carries what is on screen now
 	if not Storage.save_setup():
 		_flash_status("SETUP NEEDS THE ANDROID BUILD")
 
@@ -11524,7 +11534,7 @@ func _push_clip_to_hdmi(index: int) -> void:
 
 
 # On resume, re-assert the HDMI clip (the Presentation may have been torn down).
-# On pause/close, flush settings immediately so nothing is lost when backgrounded.
+# On pause/close, save everything immediately so nothing is lost when backgrounded.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_RESUMED:
 		# Files copied in while PVJ was in the background (a file manager, a
@@ -11539,9 +11549,7 @@ func _notification(what: int) -> void:
 		if _tex_output_active:
 			_send_output_texture()
 	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
-		if _settings_dirty:
-			_settings_dirty = false
-			_save_settings()
+		_save_all()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		_on_back_requested()
 
@@ -11645,18 +11653,63 @@ func _topmost_overlay() -> Control:
 
 # --- Settings persistence (user://settings.cfg) --------------------------
 
-func _flush_settings(delta: float) -> void:
-	# Debounced write: coalesce rapid changes (e.g. auto clip switching) to ≤1/1.5 s.
-	if not _settings_dirty:
-		return
-	_settings_accum += delta
-	if _settings_accum >= 1.5:
-		_settings_accum = 0.0
-		_settings_dirty = false
-		_save_settings()
+## When a file is due for its autosave: QUIET seconds after the last change, or
+## `max_wait` after the first one, for changes that never stop (clips that
+## switch by themselves).
+class SaveClock:
+	const QUIET := 2.0
+	var waiting := false   ## a change is not saved yet
+	var _max_wait: float
+	var _quiet := 0.0
+	var _age := 0.0
+
+	func _init(max_wait: float = INF) -> void:
+		_max_wait = max_wait
+
+	func touch() -> void:
+		if not waiting:
+			_age = 0.0
+		waiting = true
+		_quiet = 0.0
+
+	## Once a frame: true when it is time to save.
+	func due(delta: float) -> bool:
+		_quiet += delta
+		_age += delta
+		return waiting and (_quiet >= QUIET or _age >= _max_wait) and take()
+
+	## The change is being saved now. False = there was none.
+	func take() -> bool:
+		var was := waiting
+		waiting = false
+		return was
 
 
-func _save_settings() -> void:
+## The autosave. Each file has its own clock, and one is saved per frame: the
+## text is built here on the main thread, SafeFile writes it on a worker.
+func _autosave(delta: float) -> void:
+	var t0 := Time.get_ticks_usec()
+	if _settings_clock.due(delta):
+		_save_settings(false)
+		_log_autosave("settings", t0)
+
+
+## What an autosave cost the frame it was built in.
+func _log_autosave(what: String, t0: int) -> void:
+	if OS.is_debug_build():
+		print("[perf] autosave %s: %.1f ms on the main thread" % [what, (Time.get_ticks_usec() - t0) / 1000.0])
+
+
+## Whatever is not saved yet, now. `wait` = on disk when this returns: Android
+## may freeze or kill the app right after a pause.
+func _save_all(wait: bool = true) -> void:
+	if _settings_clock.take():
+		_save_settings(false)
+	if wait:
+		SafeFileS.flush()
+
+
+func _save_settings(wait: bool = true) -> void:
 	var cfg := ConfigFile.new()
 	# LOAD FIRST, then overwrite. A fresh ConfigFile writes ONLY the keys below,
 	# so every key this function doesn't know about is dropped on the next save —
@@ -11799,7 +11852,7 @@ func _save_settings() -> void:
 	cfg.set_value("slitscan", "span", _slitscan_span)
 	cfg.set_value("solarize", "mode", _solarize_mode)
 	cfg.set_value("solarize", "threshold", _solarize_threshold)
-	SafeFileS.save_cfg(cfg, SETTINGS_PATH, true)
+	SafeFileS.save_cfg(cfg, SETTINGS_PATH, wait)
 
 
 ## A file that came back damaged, or a save that failed (SafeFile): one line

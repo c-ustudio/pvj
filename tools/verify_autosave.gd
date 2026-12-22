@@ -8,6 +8,9 @@ extends SceneTree
 ##      slot, lane A's AUTO and slot, ASCII, the sliders that only write a
 ##      uniform, LFO sec/clip and Random rate. Sections of settings.cfg this
 ##      build doesn't know survive.
+##   2. The autosave: on disk about 2 s after the last change, not before, in the
+##      background; at most 5 s behind when the changes never stop; at once on
+##      a pause.
 ##
 ## Uses the demo clips. Every config file is put back as it was afterwards.
 
@@ -132,10 +135,65 @@ func _run() -> void:
 	var main: Node = await _boot()
 	_ok(main.clip_engine.clips.size() >= 4, "(setup) the deck has clips", "%d" % main.clip_engine.clips.size())
 	if _fails == 0:
+		await _check_autosave(main)
 		await _check_round_trip(main)
 	_restore_files()
 	print("verify_autosave: %d checks, %d failed" % [_checks, _fails])
 	quit(1 if _fails > 0 else 0)
+
+
+## A settings.cfg key as it is on the disk now (the .bak while there is no file).
+func _on_disk(section: String, key: String) -> Variant:
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	return cfg.get_value(section, key, null)
+
+
+# 2 ─────────────────────────────────────────────────────────────────────────
+func _check_autosave(main: Node) -> void:
+	main._save_all()
+	var sl: HSlider = _mode_slider(main, "LFO SEC/CLIP")
+	_ok(sl != null, "(setup) the LFO slider is there")
+	var t0 := Time.get_ticks_msec()
+	var moved := 0
+	while Time.get_ticks_msec() - t0 < 1000:          # a drag: a change every frame for 1 s
+		sl.value = 0.5 + 0.05 * (moved % 40)
+		moved += 1
+		await process_frame
+	sl.value = 3.3
+	var last := Time.get_ticks_msec()
+	_ok(_on_disk("deck", "lfo_sec") != 3.3, "a drag does not save while it moves", "%d changes" % moved)
+	while _on_disk("deck", "lfo_sec") != 3.3 and Time.get_ticks_msec() - last < 6000:
+		await process_frame
+	var took := Time.get_ticks_msec() - last
+	_ok(took > 1900 and took < 2600, "it is on disk about 2 s after the last change", "%d ms" % took)
+
+	# Changes that never stop: saved anyway, and not more often than every 5 s.
+	var saves := 0
+	var seen: Variant = _on_disk("deck", "random_sec")
+	t0 = Time.get_ticks_msec()
+	var n := 0
+	while Time.get_ticks_msec() - t0 < 5600:
+		n += 1
+		main._random_interval_sec = 1.0 + 0.001 * n
+		main._settings_dirty = true
+		await process_frame
+		if n % 10 == 0 and _on_disk("deck", "random_sec") != seen:
+			seen = _on_disk("deck", "random_sec")
+			saves += 1
+	_ok(saves == 1, "with changes that never stop it saves after 5 s", "%d saves in 5.6 s" % saves)
+
+	main._random_interval_sec = 0.75
+	main._settings_dirty = true
+	main.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	_ok(_on_disk("deck", "random_sec") == 0.75 and not main._settings_dirty, "a pause has it on disk before it returns")
+
+
+func _mode_slider(main: Node, caption: String) -> HSlider:
+	for lbl: Node in main._mode_panel.find_children("*", "Label", true, false):
+		if lbl.text == caption:
+			return lbl.get_parent().find_children("*", "HSlider", true, false)[0]
+	return null
 
 
 # 1 ─────────────────────────────────────────────────────────────────────────
