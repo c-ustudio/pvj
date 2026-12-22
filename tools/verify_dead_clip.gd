@@ -13,6 +13,9 @@ extends SceneTree
 ##      to a warm clip after it.
 ##   3. A play_index() onto it (the boot path, front decoder) plays the next one.
 ##   4. A healthy cue is never reported, and scan() forgets the dead list.
+##   5. While a jump() (PREV, a tapped clip) opens its clip, no automatic cue
+##      replaces it: not the one after a cut, not the one a front clip starts
+##      when it has opened, not a recue(). Without a jump, cueing goes on.
 ##
 ## Real GoZen decoders on two demo clips plus one damaged file, in a scratch
 ## folder under user:// that is removed again at the end. Headless draws no
@@ -43,6 +46,18 @@ func _wait(sec: float) -> void:
 	var end := Time.get_ticks_msec() + int(sec * 1000.0)
 	while Time.get_ticks_msec() < end:
 		await process_frame
+
+
+## No jump pending, a (0) cued and opened, nothing about to cue.
+func _rest(engine: Node) -> void:
+	engine._swap_when_ready = false
+	engine._cue_delay = -1.0
+	engine.cue(0)
+	await _wait(1.0)
+
+
+func _jumping_to(engine: Node, idx: int) -> bool:
+	return engine._swap_when_ready and engine.cued_index() == idx
 
 
 func _run() -> void:
@@ -135,6 +150,31 @@ func _run() -> void:
 	engine.cue(0)
 	await _wait(engine.OPEN_TIMEOUT_SEC + 1.0)
 	_ok(_failed.is_empty() and engine.cued_index() == 0 and engine._cue_wait < 0.0, "a healthy cue opens and is not reported: %s" % [_failed])
+
+	# 5: the switch mode wants a (0) next, the performer jumps to c (2).
+	engine.next_index_provider = func() -> int: return 0
+	await _rest(engine)
+	engine._cue_delay = 0.02      # a cut just happened
+	engine.jump(2)
+	await _wait(0.5)
+	_ok(_jumping_to(engine, 2), "a jump right after a cut keeps its clip (cued %d)" % engine.cued_index())
+	await _rest(engine)
+	engine.play_index(0)          # the front clip is still opening (a start, RANDOM)
+	engine.jump(2)
+	await _wait(1.5)
+	_ok(engine._front_wait < 0.0 and _jumping_to(engine, 2), "a jump while the front clip opens keeps its clip (cued %d)" % engine.cued_index())
+	await _rest(engine)
+	engine.jump(2)
+	engine.recue()                # a mode change
+	await _wait(0.5)
+	_ok(_jumping_to(engine, 2), "a jump survives a recue() (cued %d)" % engine.cued_index())
+	engine._swap_when_ready = false
+	engine.recue()
+	_ok(engine.cued_index() == 0, "with no jump pending, recue() cues again (cued %d)" % engine.cued_index())
+	engine._swap_when_ready = true
+	engine._cued_index = -1       # the jump's clip left the library
+	engine.recue()
+	_ok(engine.cued_index() == 0, "a jump whose clip is gone does not block cueing (cued %d)" % engine.cued_index())
 
 	engine.queue_free()
 	await process_frame
