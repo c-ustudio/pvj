@@ -819,6 +819,9 @@ var _ascii_mode: int = 0          ## 0 Brightness · 1 Binary 0/1 · 2 Random ·
 var _ascii_text: String = "LOVE"  ## used in Custom-text mode
 var _ascii_spacing: float = 1.0   ## glyph size within its cell (1.0 = tight grid)
 var _ascii_mode_buttons: Array[Button] = []
+## Values of the sliders that only write a uniform (_add_shader_slider), kept
+## across effect changes and restarts: {effect name: {uniform: value}}.
+var _fx_params: Dictionary = {}
 var _ascii_text_edit: LineEdit = null   ## FX ▸ ASCII's TEXT field while it is built (OSC keeps it in step)
 # Glitch CHARACTER tunables — the flavour `intensity` acts on, not the modulated
 # value. Held as members (the ASCII pattern) rather than written straight to the
@@ -1092,7 +1095,10 @@ var _lane_b := SeqLane.new()
 var _strip_lane: int = 0             ## which lane the strip (and grid arming) edits
 var _lane_b_model_loaded := false    ## sequence_b.tres loaded once, lazily
 var _saved_lane_b_armed := false     ## [seq] restore — applied at the end of _ready
-var _saved_lane_b_auto := false      ## restored with armed, so the pattern resumes
+var _saved_lane_b_auto := false      ## restored too, so the pattern resumes
+var _saved_lane_b_clip_key := ""     ## the clip deck B opens on when it is first armed
+var _saved_lane_a_index := -1        ## the lanes' slots, set once their sequences are loaded
+var _saved_lane_b_index := -1
 var _lane_b_arm_toggle: CheckButton = null    ## panel rows mirror state set elsewhere
 var _lane_b_auto_toggle: CheckButton = null
 # Dual-phone B deck (DUAL_PHONE_B_DECK_SPEC): what feeds lane B's face.
@@ -1453,10 +1459,12 @@ func _ready() -> void:
 		get_tree().create_timer(_s4_delay).timeout.connect(_start_s4)
 	if _saved_lane_b_armed:
 		_set_lane_b_armed(true)
-		# Auto restores WITH armed — otherwise the session comes back blending
-		# a frozen deck B over the set until the performer notices.
-		if _saved_lane_b_auto:
-			_set_lane_b_auto(true)
+	# Auto restores WITH armed — otherwise the session comes back blending
+	# a frozen deck B over the set until the performer notices.
+	if _saved_lane_b_auto:
+		_ensure_lane_b_model()
+		_lane_b.index = clampi(_saved_lane_b_index, -1, _lane_b.sequence.size() - 1)
+		_set_lane_b_auto(true)
 	BootTiming.mark("pipeline ready")
 
 
@@ -5776,6 +5784,9 @@ func _apply_effect_params() -> void:
 		# the slots themselves are pushed EVERY FRAME by _push_crowd_uniforms —
 		# this path only runs on an effect/param change, and a crowd that only
 		# moved when a slider did would be a very odd instrument.
+	var kept: Dictionary = _fx_params.get(str(_effects[_effect_index].name), {})
+	for u: String in kept:
+		mat.set_shader_parameter(u, float(kept[u]))
 
 
 ## Per-slot data into the ONE array uniform (§13.5). x arrives from the tracker
@@ -6839,12 +6850,12 @@ func _rebuild_fx_settings() -> void:
 # ASCII-specific settings: density, spacing, glyph mode, custom text, quality.
 func _build_ascii_settings() -> void:
 	_add_slider_row("Density", 40.0, 240.0, 4.0, _ascii_columns, "",
-		func(v: float): _ascii_columns = v; _set_ascii_param("columns", v))
+		func(v: float): _ascii_columns = v; _set_ascii_param("columns", v); _settings_dirty = true)
 	# SPACING: glyph size within its cell. 1.0 = the original tight grid, >1.0
 	# opens black gaps between characters, <1.0 crowds them together. Writes the
 	# uniform live — no rebuild.
 	_add_slider_row("Spacing", 0.0, 2.0, 0.05, _ascii_spacing, "",
-		func(v: float): _ascii_spacing = v; _set_ascii_param("spacing", v))
+		func(v: float): _ascii_spacing = v; _set_ascii_param("spacing", v); _settings_dirty = true)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	for i in ASCII_MODE_NAMES.size():
@@ -6959,6 +6970,7 @@ func _set_ascii_mode(m: int) -> void:
 	_ascii_mode = clampi(m, 0, ASCII_MODE_NAMES.size() - 1)
 	_set_ascii_param("mode", _ascii_mode)
 	_update_ascii_mode_buttons()
+	_settings_dirty = true
 	_flash_status("ASCII: %s" % ASCII_MODE_NAMES[_ascii_mode].to_upper())
 
 
@@ -7384,10 +7396,18 @@ func _update_displace_pattern_buttons() -> void:
 
 
 # A slider that writes directly to a uniform on the active ShaderSlot material.
+# The value lives in _fx_params: the material is new on every effect change, and
+# the mod matrix writes its own values into it. `value` = the default.
 func _add_shader_slider(uniform: String, minv: float, maxv: float, step: float,
 		value: float, suffix: String) -> void:
-	_add_slider_row(uniform.capitalize(), minv, maxv, step, value, suffix,
+	var fx := str(_effects[_effect_index].name)
+	var kept: Dictionary = _fx_params.get(fx, {})
+	_add_slider_row(uniform.capitalize(), minv, maxv, step, float(kept.get(uniform, value)), suffix,
 		func(v: float):
+			if not _fx_params.has(fx):
+				_fx_params[fx] = {}
+			_fx_params[fx][uniform] = v
+			_settings_dirty = true
 			var mat := shader_slot.get_shader_material()
 			if mat != null:
 				mat.set_shader_parameter(uniform, v))
@@ -7410,10 +7430,10 @@ func _build_mode_panel() -> void:
 	# Sequential/BPM uses the TAP button + BPM label on the bar.
 	# LFO sweep time (seconds for one full ping-pong), BPM-independent.
 	_add_slider_row("LFO sec/clip", 0.05, 4.0, 0.05, _lfo_sec_per_clip, " s",
-		func(v: float): _lfo_sec_per_clip = v)
+		func(v: float): _lfo_sec_per_clip = v; _settings_dirty = true)
 	# Random dwell between switches (0 = instant hard cut).
 	_add_slider_row("Random rate", 0.0, 4.0, 0.05, _random_interval_sec, " s",
-		func(v: float): _random_interval_sec = v)
+		func(v: float): _random_interval_sec = v; _settings_dirty = true)
 	_add_toggle_row("Audio-switch on", _audio_switch_enabled,
 		func(on: bool):
 			_audio_switch_enabled = on
@@ -8490,6 +8510,10 @@ func _ensure_lane_b() -> void:
 	# first (clip_engine.gd:83).
 	_clip_engine_b = ClipEngine.new()
 	_clip_engine_b.start_index = 1   # open on a different clip than deck A
+	_clip_engine_b.clips_ready.connect(func(_n: int) -> void:   # …or on the saved one
+		var i := _index_of_key(_clip_engine_b, _saved_lane_b_clip_key)
+		if i >= 0:
+			_clip_engine_b.start_index = i)
 	output_world.add_child(_clip_engine_b)
 	output_world.move_child(_clip_engine_b, _mix_world.get_index())
 	_clip_engine_b.active_texture_changed.connect(_on_lane_b_texture_changed)
@@ -8515,6 +8539,7 @@ func _ensure_lane_b() -> void:
 ## alone. The two rings are independent because both decks play at once.
 func _on_lane_b_clip_changed(clip_name: String, index: int, _count: int) -> void:
 	_osc_out_lane_b_clip = clip_name   # /pvj/out/lane_b/clip echo, grid or no grid
+	_settings_dirty = true   # remember deck B's clip, as deck A's
 	if _clip_grid == null or _clip_engine_b == null:
 		return
 	if index < 0 or index >= _clip_engine_b.clips.size():
@@ -8954,6 +8979,7 @@ func _set_lane_b_auto(on: bool) -> void:
 
 func _save_sequence_b() -> void:
 	_lane_b.sequence.save_file(SEQUENCE_B_PATH)
+	_settings_dirty = true
 
 
 ## A lane skipped a cut (cue not warm). Make it VISIBLE — silent skipping at a
@@ -10696,6 +10722,7 @@ func _on_seq_auto_toggled(enabled: bool) -> void:
 ## (N4) — extracted verbatim from the strip handler.
 func _set_lane_a_auto(enabled: bool) -> void:
 	_lane_a.auto = enabled
+	_settings_dirty = true
 	_lane_a.beat_count = 0
 	# Who drives just changed, so the warm clip is wrong either way: arming means the
 	# back decoder holds the PLAYLIST's next instead of the sequence's, disarming means
@@ -10803,6 +10830,8 @@ func _load_sequence() -> void:
 	var res := Sequence.load_file(SEQUENCE_PATH)
 	if res != null:
 		_lane_a.sequence = res
+	# Lane A's AUTO comes back on (_load_settings) and goes on from its slot.
+	_lane_a.index = clampi(_saved_lane_a_index, -1, _lane_a.sequence.size() - 1)
 	# Persist on every model change (append/insert/move/remove/shuffle) — the model
 	# only mutates on discrete edits, never per drag-frame, so this is a cheap write.
 	_lane_a.sequence.changed.connect(_save_sequence)
@@ -10817,6 +10846,7 @@ func _load_sequence() -> void:
 
 func _save_sequence() -> void:
 	_lane_a.sequence.save_file(SEQUENCE_PATH)
+	_settings_dirty = true   # an edit moves the lane's slot too
 
 
 # The arrangement was edited. Only matters while the sequence is driving — otherwise
@@ -11446,12 +11476,23 @@ func _on_clips_ready(count: int) -> void:
 	_load_playlist_order()   # restore saved play order before the first clip plays
 	# ClipEngine plays start_index right after this signal: point it at the saved
 	# clip by key when that clip is here (the index is the fallback).
-	if _saved_clip_key != "":
-		var p := Storage.resolve(clip_engine.clips_dir, _saved_clip_key)
-		var i := clip_engine.clips.find(p) if p != "" else -1
-		if i >= 0:
-			clip_engine.start_index = i
+	var i := _index_of_key(clip_engine, _saved_clip_key)
+	if i >= 0:
+		clip_engine.start_index = i
 	_flash_status("%d CLIP(S) LOADED" % count)
+
+
+## Where a saved clip key sits in an engine's list now; -1 = not here.
+func _index_of_key(engine: ClipEngine, key: String) -> int:
+	var p := Storage.resolve(engine.clips_dir, key) if key != "" else ""
+	return engine.clips.find(p) if p != "" else -1
+
+
+## The key of the clip an engine is on; "" = no engine, or no clip yet.
+func _key_of_clip(engine: ClipEngine) -> String:
+	if engine == null or engine.current_index < 0 or engine.current_index >= engine.clips.size():
+		return ""
+	return Storage.rel(engine.clips[engine.current_index])
 
 
 func _on_clip_changed(clip_name: String, index: int, count: int) -> void:
@@ -11629,8 +11670,15 @@ func _save_settings() -> void:
 	cfg.set_value("deck", "clip", clip_engine.current_index)
 	# The playing clip by KEY too: an index names another clip as soon as the
 	# library changes (an import, a clip still missing). Boot prefers the key.
-	if clip_engine.current_index >= 0 and clip_engine.current_index < clip_engine.clips.size():
-		cfg.set_value("deck", "clip_key", Storage.rel(clip_engine.clips[clip_engine.current_index]))
+	if _key_of_clip(clip_engine) != "":
+		cfg.set_value("deck", "clip_key", _key_of_clip(clip_engine))
+	cfg.set_value("deck", "lfo_sec", _lfo_sec_per_clip)
+	cfg.set_value("deck", "random_sec", _random_interval_sec)
+	cfg.set_value("ascii", "columns", _ascii_columns)
+	cfg.set_value("ascii", "spacing", _ascii_spacing)
+	cfg.set_value("ascii", "mode", _ascii_mode)
+	cfg.set_value("ascii", "text", _ascii_text)
+	cfg.set_value("fx", "params", _fx_params)
 	cfg.set_value("deck", "audio_switch", _audio_switch_enabled)
 	cfg.set_value("deck", "audio_sens", _audio_sensitivity)
 	cfg.set_value("deck", "audio_gain", _audio_gain)
@@ -11691,6 +11739,13 @@ func _save_settings() -> void:
 	cfg.set_value("seq", "lane_b_bps", _lane_b.beats_per_slot)
 	cfg.set_value("seq", "lane_b_armed", _lane_b_armed)
 	cfg.set_value("seq", "lane_b_auto", _lane_b.auto)
+	cfg.set_value("seq", "lane_a_auto", _lane_a.auto)
+	cfg.set_value("seq", "lane_a_index", _lane_a.index)
+	# Deck B's own state only once it has been built: until then what the file
+	# says is still what the first arm opens on.
+	if _key_of_clip(_clip_engine_b) != "":
+		cfg.set_value("seq", "lane_b_clip_key", _key_of_clip(_clip_engine_b))
+		cfg.set_value("seq", "lane_b_index", _lane_b.index)
 	cfg.set_value("seq", "lane_b_bar_offset", _lane_b.bar_offset)
 	cfg.set_value("seq", "lane_b_source", _lane_b_source)
 	cfg.set_value("seq", "xfade", _xfade)
@@ -11964,6 +12019,21 @@ func _load_settings() -> void:
 		0, XFADE_LFO_BARS.size() - 1)
 	_saved_lane_b_armed = bool(cfg.get_value("seq", "lane_b_armed", false))
 	_saved_lane_b_auto = bool(cfg.get_value("seq", "lane_b_auto", false))
+	_saved_lane_b_clip_key = str(cfg.get_value("seq", "lane_b_clip_key", ""))
+	_saved_lane_b_index = int(cfg.get_value("seq", "lane_b_index", -1))
+	_lane_a.auto = bool(cfg.get_value("seq", "lane_a_auto", false))
+	_saved_lane_a_index = int(cfg.get_value("seq", "lane_a_index", -1))
+	_lfo_sec_per_clip = clampf(float(cfg.get_value("deck", "lfo_sec", _lfo_sec_per_clip)), 0.05, 4.0)
+	_random_interval_sec = clampf(float(cfg.get_value("deck", "random_sec", _random_interval_sec)), 0.0, 4.0)
+	_ascii_columns = clampf(float(cfg.get_value("ascii", "columns", _ascii_columns)), 40.0, 240.0)
+	_ascii_spacing = clampf(float(cfg.get_value("ascii", "spacing", _ascii_spacing)), 0.0, 2.0)
+	_ascii_mode = clampi(int(cfg.get_value("ascii", "mode", _ascii_mode)), 0, ASCII_MODE_NAMES.size() - 1)
+	_ascii_text = str(cfg.get_value("ascii", "text", _ascii_text)).left(ASCII_TEXT_MAX)
+	var fx: Variant = cfg.get_value("fx", "params", {})
+	if fx is Dictionary:
+		for effect: Variant in fx:
+			if fx[effect] is Dictionary:
+				_fx_params[str(effect)] = fx[effect]
 	# THE MERGE PATH: every default here is the seed _mod_init_defaults() just
 	# wrote, so a settings.cfg predating the matrix (no [mod] section at all)
 	# leaves the deck on the legacy drive with slot 0 already reproducing it.
