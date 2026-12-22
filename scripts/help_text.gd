@@ -26,7 +26,7 @@ const CARDS := {
 	"NAV/WRP": ["WRP — WARP", "Fit the picture to the surface: drag the four corners, or a mesh for a bent one. CAM in there sets the corners from the phone's camera. It is kept as you leave it; SAVE puts it in one of six slots, to go back to later."],
 	"NAV/MSK": ["MSK — MASKS", "Cut the picture into regions with their own clips, effects and warps, or lay an image mask over it. This is the mapping tool for a wall with things on it."],
 	"NAV/LIB": ["LIB — LIBRARY", "Your clips and where they come from, the output (projector, LED panel, recording), the video link to another phone, and image masks."],
-	"NAV/PROJECT": ["PROJECT", "The project that is open. A project is everything but the clips: sequences, masks, warps, effects and settings, saved as you change them. Tap to save a copy under another name, open another project (PVJ restarts), rename or delete. All projects use the same clips."],
+	"NAV/PROJECT": ["PROJECT", "The project that is open. A project is everything but the clips: sequences, masks, warps, effects and settings, saved as you change them. Tap to save a copy under another name, open another project (PVJ restarts), rename or delete. All projects use the same clips. OSC in, the device name and paired TVs stay with the phone; OSC in is always off after OPEN."],
 	"NAV/PERF": ["PERF — PERFORM", "The gig screen: the clip queue and the crossfader, nothing else. A three-finger tap anywhere gets you in and out."],
 	"NAV/REC": ["REC — RECORD", "Record the output to a file on the phone, with the mic if REC AUDIO is on (LIB ▸ OUTPUT). Tap to start, tap to stop; long sets are cut into segments."],
 
@@ -226,6 +226,7 @@ const CARDS := {
 const PUBLIC := {
 	"NAV/MODE": ["MODE", "How clips change: by hand, in order, at random or on a sweep — and every setting about time and sound: audio input, the mod matrix, beat flip, the second lane. The cell shows the mode that is on."],
 	"NAV/LIB": ["LIB — LIBRARY", "Your clips and where they come from, the output (projector, recording), and image masks."],
+	"NAV/PROJECT": ["PROJECT", "The project that is open. A project is everything but the clips: sequences, masks, warps, effects and settings, saved as you change them. Tap to save a copy under another name, open another project (PVJ restarts), rename or delete. All projects use the same clips."],
 	"MOD MATRIX/SLOT": ["SLOT — SOURCE", "Tap to cycle what this slot listens to. LEVEL: loudness. LOW/MID/HIGH: the bands. HIT: onsets, falling. BRIGHT: timbre. BEAT: a saw over the bar; STEP: a saw per beat."],
 	"SOURCES & LIBRARY": ["SOURCES & LIBRARY", "Where clips come from: videos, folders and starter packs you import with the phone's file picker (PVJ keeps its own copy), the demo clips, and your recordings. STORAGE shows what it all takes."],
 	"OUTPUT": ["OUTPUT", "Where the picture goes: the projector over HDMI (DUAL shows the deck there and the controls here; MIRROR shows this screen), and the recorder's settings."],

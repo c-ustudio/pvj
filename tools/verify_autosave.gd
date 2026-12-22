@@ -307,7 +307,7 @@ func _check_round_trip(main: Node) -> void:
 	main._save_settings()
 	var cfg := ConfigFile.new()
 	SafeFileS.load_cfg(cfg, "user://settings.cfg")
-	cfg.set_value("receivers", "delay_ms", 120)       # another edition's section
+	cfg.set_value("other_edition", "delay_ms", 120)   # another edition's section
 	var fx_all: Dictionary = cfg.get_value("fx", "params")
 	fx_all["HUD Rings"] = {"thickness": 0.03}         # an effect this build may not have
 	cfg.set_value("fx", "params", fx_all)
@@ -342,7 +342,7 @@ func _check_round_trip(main: Node) -> void:
 	main._save_settings()
 	cfg = ConfigFile.new()
 	SafeFileS.load_cfg(cfg, "user://settings.cfg")
-	_ok(int(cfg.get_value("receivers", "delay_ms", 0)) == 120, "a section this build doesn't know survives a save")
+	_ok(int(cfg.get_value("other_edition", "delay_ms", 0)) == 120, "a section this build doesn't know survives a save")
 	main._set_effect(_effect_index(main, "Feedback"))
 	main._save_all()
 	await _check_other_display(main)

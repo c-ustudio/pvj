@@ -113,7 +113,6 @@ var _intensity_override: bool = false
 var _manual_intensity: float = 1.0
 
 # --- Settings persistence (user://settings.cfg) ---------------------------
-const SETTINGS_PATH := "user://settings.cfg"
 const SafeFileS := preload("res://core/safe_file.gd")
 var _settings_clock := SaveClock.new(5.0)   ## see _autosave
 var _warp_clock := SaveClock.new()
@@ -4511,7 +4510,7 @@ func _sync_osc_rows() -> void:
 
 func _osc_in_line() -> String:
 	if not _osc_enabled:
-		return "OFF ([osc] enabled in settings.cfg)"
+		return "OFF ([osc] enabled in phone.cfg)"
 	if _osc == null or not _osc.is_listening():
 		return "UDP %d REFUSED — OSC IN DEAD" % _osc_port
 	var ip := _lan_ipv4()
@@ -9772,7 +9771,8 @@ func _pick_project_to_open() -> void:
 	if _imp_job != 0 or Storage.import_busy():
 		_flash_status("WAIT FOR THE IMPORT TO FINISH")
 		return
-	_pick_project("OPEN", "PVJ restarts to open it. %s is saved first." % ProjectsS.open_name, M8Dialog.M8_GREEN,
+	_pick_project("OPEN", "PVJ restarts to open it. %s is saved first.%s" % [ProjectsS.open_name,
+			" OSC in will be off." if Features.OSC and _osc_enabled else ""], M8Dialog.M8_GREEN,
 		func(p: Dictionary) -> void:
 			var live := _live_outputs()
 			if live.is_empty():
@@ -9788,8 +9788,10 @@ func _open_project(p: Dictionary) -> void:
 	_settings_dirty = true
 	_save_all()
 	if ProjectsS.open_at_next_start(p.id):
+		_osc_enabled = false   # as it just saved: the last save on the way out must not put it back
 		_restart("project %s" % p.id)
 	else:
+		_settings_dirty = true   # OSC in as it is: nothing was opened
 		_project_failed("%s could not be opened" % p.name)
 
 
@@ -11921,7 +11923,9 @@ func _save_settings(wait: bool = true) -> void:
 	# which is how settings.cfg has been clobbered before. The error is ignored on
 	# purpose: first run has no file, and an unreadable one is set aside, not
 	# written over (SafeFile). Every key set below is overwritten anyway.
-	SafeFileS.load_cfg(cfg, SETTINGS_PATH)
+	# (OSC in, the device name and TV OUT's receivers go to the phone's own file,
+	# never into a project: ProjectsS.PHONE.)
+	ProjectsS.load_settings(cfg)
 	cfg.set_value("deck", "mode", _mode)
 	cfg.set_value("deck", "bpm", BeatClock.bpm)
 	cfg.set_value("deck", "effect", _effect_index)
@@ -12057,7 +12061,7 @@ func _save_settings(wait: bool = true) -> void:
 	cfg.set_value("slitscan", "span", _slitscan_span)
 	cfg.set_value("solarize", "mode", _solarize_mode)
 	cfg.set_value("solarize", "threshold", _solarize_threshold)
-	SafeFileS.save_cfg(cfg, SETTINGS_PATH, wait)
+	ProjectsS.save_settings(cfg, wait)
 
 
 ## A file that came back damaged, or a save that failed (SafeFile): one line
@@ -12078,7 +12082,7 @@ var _splash_layer: CanvasLayer = null
 
 func _load_settings() -> void:
 	var cfg := ConfigFile.new()
-	if SafeFileS.load_cfg(cfg, SETTINGS_PATH) != OK:
+	if ProjectsS.load_settings(cfg) != OK:
 		return   # first run — keep defaults
 	_mode = clampi(int(cfg.get_value("deck", "mode", _mode)), 0, MODE_NAMES.size() - 1)
 	BeatClock.set_bpm(float(cfg.get_value("deck", "bpm", BeatClock.bpm)))   # setter clamps

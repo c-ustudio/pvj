@@ -35,7 +35,7 @@ const TAIL := "; pvj-end"
 const RETRY_MS := 10000   ## after a failed write (a full phone), try again this often
 ## What the notices call each file. Short: the status line is large, and about
 ## 45 characters is all that fits beside the meters on a 20:9 phone.
-const NAMES := {"settings.cfg": "SETTINGS", "playlist.cfg": "CLIP ORDER", "sequence.tres": "SEQ A",
+const NAMES := {"settings.cfg": "SETTINGS", "phone.cfg": "PHONE CFG", "playlist.cfg": "CLIP ORDER", "sequence.tres": "SEQ A",
 	"sequence_b.tres": "SEQ B", "regions.cfg": "MASKS", "warp.cfg": "WARP",
 	"calibration.cfg": "KEYSTONE", "storage.cfg": "LIBRARY"}
 

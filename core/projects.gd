@@ -12,6 +12,10 @@ extends RefCounted
 ## work on it without knowing. Clips, mask images and storage.cfg belong to the
 ## phone: all projects share them and deleting a project never touches them.
 ##
+## THE PHONE'S OWN SETTINGS (PHONE, below) are in user://phone.cfg and never part
+## of a project: what a project file says about them is not read, and a save
+## takes them out of it. OSC IN is off after every OPEN.
+##
 ## Opening another project is for the next start (the caller restarts the app):
 ## until then the running deck keeps saving into the one it came from.
 
@@ -19,6 +23,12 @@ const SafeFileS := preload("res://core/safe_file.gd")
 const INFO := "project.cfg"
 const FIRST_NAME := "My project"   ## the setup from before there were projects
 const NAME_MAX := 24
+const SETTINGS := "user://settings.cfg"
+## settings.cfg section → the keys that belong to the phone; [] = all of it.
+## [link] name is also what a TV shows for this phone. [receivers] is TV OUT's
+## (Pro), one entry per paired TV; the pairing itself is in Android's own store.
+## The video link's consent allows are never saved; if they ever are: here.
+const PHONE := {"osc": ["enabled"], "link": ["name"], "receivers": []}
 ## Half-made copies and half-deleted projects: never listed, removed at a start.
 const NEW_PREFIX := ".new-"
 const OLD_PREFIX := ".old-"
@@ -47,6 +57,11 @@ static func start() -> void:
 		_use(str(last.id), str(last.name))
 	elif not _first():
 		push_warning("[project] no room for the first project: the setup stays in user://")
+	if not SafeFileS.exists(phone_file()):
+		# The first launch with projects: this phone's settings are still in the setup.
+		var cfg := ConfigFile.new()
+		SafeFileS.load_cfg(cfg, SETTINGS)
+		SafeFileS.save_cfg(_take_phone_keys(cfg, ConfigFile.new()), phone_file(), true)
 	print("[project] open: %s (%s)" % [open_name, open_id if open_id != "" else "user://"])
 
 
@@ -98,10 +113,18 @@ static func save_as(name: String) -> bool:
 	return id != ""
 
 
-## OPEN: `id` from the next start on. The open project is saved first; false =
-## it could not be, and then nothing changes.
+## OPEN: `id` from the next start on, with OSC IN off: nothing on the network
+## drives a show that was just opened. The open project is saved first; false =
+## it could not be, and then nothing is opened.
 static func open_at_next_start(id: String) -> bool:
-	return id in ids() and save() and _set_info(id, {"opened": _next_opened()})
+	if not id in ids() or not save():
+		return false
+	var mine := ConfigFile.new()
+	SafeFileS.load_cfg(mine, phone_file())
+	mine.set_value("osc", "enabled", false)
+	SafeFileS.save_cfg(mine, phone_file())
+	SafeFileS.flush()
+	return not SafeFileS.give_up(phone_file()) and _set_info(id, {"opened": _next_opened()})
 
 
 static func rename(id: String, name: String) -> bool:
@@ -121,6 +144,50 @@ static func delete(id: String) -> bool:
 		return false
 	_sweep()
 	return true
+
+
+# --- the phone's own settings ----------------------------------------------
+
+static func phone_file() -> String:
+	return home.path_join("phone.cfg")
+
+
+## The open project's settings.cfg with the phone's own keys in place of
+## whatever it says about them. Everything that reads settings.cfg uses this.
+static func load_settings(cfg: ConfigFile) -> Error:
+	var err := SafeFileS.load_cfg(cfg, SETTINGS)
+	_take_phone_keys(cfg, ConfigFile.new())   # not the project's to say
+	var mine := ConfigFile.new()
+	SafeFileS.load_cfg(mine, phone_file())
+	for sec in mine.get_sections():
+		for key in mine.get_section_keys(sec):
+			cfg.set_value(sec, key, mine.get_value(sec, key))
+			err = OK
+	return err
+
+
+## Saves both: the phone's keys go to phone.cfg (when one changed), the rest is
+## the open project's settings.cfg.
+static func save_settings(cfg: ConfigFile, wait: bool = false) -> void:
+	var mine := ConfigFile.new()
+	SafeFileS.load_cfg(mine, phone_file())
+	var was := mine.encode_to_text()
+	_take_phone_keys(cfg, mine)
+	if mine.encode_to_text() != was:
+		SafeFileS.save_cfg(mine, phone_file())
+	SafeFileS.save_cfg(cfg, SETTINGS, wait)
+
+
+## Moves the phone's keys out of `cfg` into `mine`, and returns `mine`.
+static func _take_phone_keys(cfg: ConfigFile, mine: ConfigFile) -> ConfigFile:
+	for sec: String in PHONE:
+		if not cfg.has_section(sec):
+			continue
+		for key: String in PHONE[sec] if not PHONE[sec].is_empty() else Array(cfg.get_section_keys(sec)):
+			if cfg.has_section_key(sec, key):
+				mine.set_value(sec, key, cfg.get_value(sec, key))
+				cfg.erase_section_key(sec, key)
+	return mine
 
 
 # --- names -----------------------------------------------------------------

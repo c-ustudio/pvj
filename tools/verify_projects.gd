@@ -22,6 +22,11 @@ extends SceneTree
 ##   9. The PROJECT cell: its name, the menu, a name asked again when it is
 ##      taken, the OPEN list with dates, and a question first when HDMI, the
 ##      video link or the LED panel is running, or a recording.
+##  10. What belongs to the phone (user://phone.cfg): OSC in, the device name and
+##      TV OUT's receivers never come from a project or go into one, and OSC in
+##      is off after every OPEN. Venue settings (display mode, screen flip, OSC
+##      out, link and LED targets) do travel. With --pro the listener is
+##      looked at too.
 ##
 ## Works in a scratch folder (Projects.home), never on the projects of this PC.
 
@@ -98,6 +103,7 @@ func _run() -> void:
 	_check_setup_zip()
 	await _check_missing_clips()
 	await _check_menu()
+	await _check_phone_settings()
 	_fresh()
 	DirAccess.remove_absolute(HOME)
 	ProjectsS.home = was[0]
@@ -112,7 +118,7 @@ func _run() -> void:
 func _check_first_launch() -> void:
 	_fresh()
 	var old := {
-		"settings.cfg": "[deck]\nbpm=97.0\n[receivers]\nrx={}\n", "settings.cfg.bak": "[deck]\nbpm=96.0\n",
+		"settings.cfg": "[deck]\nbpm=97.0\n[other_edition]\nx=1\n", "settings.cfg.bak": "[deck]\nbpm=96.0\n",
 		"playlist.cfg": "[playlist]\norder=PackedStringArray(\"b.mp4\", \"a.mp4\")\n",
 		"sequence.tres": "[resource]\nentries = Array[String]([\"0a\"])\n", "sequence_b.tres": "[resource]\nentries = []\n",
 		"regions.cfg": "[regions]\ncount=0\n", "warp.cfg": "[slot_1]\nx=1\n", "calibration.cfg": "[c]\nx=1\n",
@@ -138,7 +144,7 @@ func _check_first_launch() -> void:
 	_ok(not DirAccess.dir_exists_absolute(HOME.path_join("projects/.new-p1")), "a copy a kill cut short is gone")
 	var cfg := ConfigFile.new()
 	_ok(SafeFileS.load_cfg(cfg, "user://settings.cfg") == OK and cfg.get_value("deck", "bpm") == 97.0
-		and cfg.has_section("receivers"), "the app reads its settings from it, unknown sections too")
+		and cfg.has_section("other_edition"), "the app reads its settings from it, unknown sections too")
 	_save("warp.cfg", "new")
 	ProjectsS.start()
 	_ok(ProjectsS.list().size() == 1 and _load("warp.cfg") == "new", "the next start opens it again and copies nothing over it")
@@ -291,6 +297,17 @@ class FakePlugin:
 ## A real Main on the open project, booted (the deck has the demo clips).
 func _boot() -> Node:
 	var main: Node = (load("res://scenes/Main.tscn") as PackedScene).instantiate()
+	# The same script, but a restart only says so: a real one would end this check.
+	var stays := GDScript.new()
+	stays.source_code = """extends "res://scripts/pipeline.gd"
+var restarted := ""
+func _restart(why: String) -> void:
+	_settings_dirty = true
+	_save_all()
+	restarted = why
+"""
+	stays.reload()
+	main.set_script(stays)
 	main._tour_seen = true
 	root.add_child(main)
 	var t0 := Time.get_ticks_msec()
@@ -487,4 +504,115 @@ func _check_menu() -> void:
 	_dialog(main)._accept()
 	_ok(_names() == ["VENUE b"] and main.status.text == "DELETED — MY PROJECT", "… and deletes", str(_names()))
 	await _kill(main)
+	_notices()
+
+
+# 10 ────────────────────────────────────────────────────────────────────────
+## A project's settings.cfg as another phone, or an older version, left it.
+func _write_settings(id: String, osc_in: bool, device: String, out_targets: String) -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("deck", "ui_flip", device == "Venue")
+	cfg.set_value("deck", "display_mode", 1 if device == "Venue" else 0)
+	cfg.set_value("osc", "enabled", osc_in)
+	cfg.set_value("osc", "out_targets", out_targets)
+	cfg.set_value("link", "name", device)
+	cfg.set_value("link", "peer_alpha", {device: 0.5})
+	cfg.set_value("ddp", "target_ip", "10.0.0.7" if device == "Venue" else "10.0.0.8")
+	cfg.set_value("receivers", "rx", {device: {"mode": "1080p30", "offset": 40}})
+	SafeFileS.save_cfg(cfg, ProjectsS.folder(id).path_join("settings.cfg"), true)
+
+
+func _phone(section: String, key: String) -> Variant:
+	var cfg := ConfigFile.new()
+	SafeFileS.load_cfg(cfg, HOME.path_join("phone.cfg"))
+	return cfg.get_value(section, key, null)
+
+
+func _in_file(id: String, section: String, key: String) -> bool:
+	var cfg := ConfigFile.new()
+	SafeFileS.load_cfg(cfg, ProjectsS.folder(id).path_join("settings.cfg"))
+	return cfg.has_section_key(section, key)
+
+
+func _check_phone_settings() -> void:
+	# The first launch: this phone's own settings leave the setup.
+	_fresh()
+	_put(HOME.path_join("settings.cfg"), "[osc]\nenabled=true\nport=4855\n[link]\nname=\"Stage left\"\nrole=\"cam\"\n"
+		+ "[receivers]\nrx={\"tv1\": {\"offset\": 12}}\ndelay_ms=150\n")
+	ProjectsS.start()
+	_ok(_phone("osc", "enabled") == true and _phone("link", "name") == "Stage left" and _phone("receivers", "delay_ms") == 150
+		and _phone("link", "role") == null and _phone("osc", "port") == null,
+		"the first launch keeps OSC in, the device name and the receivers for the phone, and only those")
+	var first := ProjectsS.open_id
+	ProjectsS.save_as("Venue")
+	var venue := ProjectsS.open_id
+	# Both files claim it all, as a restored or hand-copied one can.
+	_write_settings(first, true, "Someone else", "10.0.0.1:9000")
+	_write_settings(venue, true, "Venue", "10.0.0.2:9000")
+	ProjectsS.start()
+
+	var pro: bool = root.get_node("Features").OSC
+	var main: Node = await _boot()
+	_ok(main._osc_enabled and (not pro or main._osc != null) and main._link_name == "Stage left",
+		"a start without OPEN leaves OSC in and the name as the phone had them", "%s, %s" % [main._osc_enabled, main._link_name])
+	_ok(main._osc_out_targets == "10.0.0.2:9000" and main._ddp_target_ip == "10.0.0.7" and main._ui_flipped and main._display_mode == 1
+		and main._peer_alpha.has("Venue"), "the venue's own settings come with the project")
+	main._save_project()
+	_ok(not _in_file(venue, "osc", "enabled") and not _in_file(venue, "link", "name") and not _in_file(venue, "receivers", "rx")
+		and _in_file(venue, "osc", "out_targets"), "a save leaves nothing of the phone in the project")
+	var rx: Variant = _phone("receivers", "rx")
+	_ok(rx is Dictionary and rx.has("tv1") and rx.size() == 1, "… and the project's receivers never reach the phone", str(rx))
+
+	# OPEN, from the menu to the restart, of a project saved with OSC in on.
+	main._pick_project_to_open()
+	_ok(_dialog(main)._body_lbl.text.contains("OSC IN WILL BE OFF") == pro, "the OPEN box says so when there is OSC to lose",
+		_dialog(main)._body_lbl.text)
+	_tap(_dialog(main), 1)
+	_ok(main.restarted == "project %s" % first, "OPEN restarts at once with nothing connected", main.restarted)
+	_ok(_phone("osc", "enabled") == false, "OSC in is saved as off, also after the last save on the way out")
+	await _kill(main)
+	ProjectsS.start()
+	main = await _boot()
+	_ok(ProjectsS.open_id == first and not main._osc_enabled and main._osc == null,
+		"a project saved with OSC in ON opens with it OFF", "%s, listener %s" % [main._osc_enabled, main._osc])
+	_ok(main._link_name == "Stage left" and main._osc_out_targets == "10.0.0.1:9000" and not main._ui_flipped,
+		"… under this phone's name, with that project's venue settings", main._link_name)
+	await _kill(main)
+	ProjectsS.start()
+	main = await _boot()
+	_ok(not main._osc_enabled, "still off after a force-stop")
+
+	# Switched on again it is on for good, until the next OPEN.
+	main._osc_enabled = true
+	main._save_project()
+	main._ask_save_as()
+	_dialog(main)._field.text = "Copy"
+	_dialog(main)._accept()
+	await _kill(main)
+	ProjectsS.start()
+	main = await _boot()
+	_ok(ProjectsS.open_name == "Copy" and main._osc_enabled, "SAVE AS is not an OPEN: OSC in stays on")
+
+	# An OPEN that fails changes nothing.
+	var wall := ProjectsS.folder(venue).path_join("project.cfg.tmp")
+	DirAccess.make_dir_recursive_absolute(wall)
+	for p: Dictionary in ProjectsS.list():
+		if p.id == venue:
+			main._open_project(p)
+	_dialog(main).dismiss()
+	main._save_all()
+	_ok(main.restarted == "" and _phone("osc", "enabled") == true, "an OPEN that fails leaves OSC in on")
+	DirAccess.remove_absolute(wall)
+	await _kill(main)
+
+	# A setup zip from another phone: its OSC in and its name stay out too.
+	_put(root.get_node("Storage").RESTORE_STAGE.path_join("settings.cfg"), "[osc]\nenabled=false\n[link]\nname=\"Zip\"\n[deck]\nbpm=99.0\n")
+	_put(root.get_node("Storage").RESTORE_STAGE.path_join(".complete"), "1")
+	var missing: bool = root.get_node("Storage")._clips_missing
+	root.get_node("Storage")._apply_restore_stage()
+	root.get_node("Storage")._clips_missing = missing
+	var cfg := ConfigFile.new()
+	ProjectsS.load_settings(cfg)
+	_ok(cfg.get_value("deck", "bpm") == 99.0 and cfg.get_value("osc", "enabled") == true and cfg.get_value("link", "name") == "Stage left",
+		"RESTORE SETUP leaves them alone as well")
 	_notices()
