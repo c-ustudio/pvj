@@ -82,7 +82,7 @@ func _run() -> void:
 	for b: Button in main._fx_buttons:
 		b.pressed.emit()
 	_ok(bus.mic_asks == 0 and main._effect_index == main._effects.size() - 1, "a tap on any effect picks it and asks nothing", "%d asks" % bus.mic_asks)
-	main._set_effect(1)
+	main._set_effect(2)
 	for row: String in ["AUDIO-SWITCH ON", "AUDIO SPEED ON", "MATRIX ON"]:
 		var t := _toggle(main, row)
 		if t != null:

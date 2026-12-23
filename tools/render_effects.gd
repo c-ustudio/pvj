@@ -172,6 +172,9 @@ func _run() -> void:
 	print("effect          share of the full look:  no mic   quiet   music   (pixels changed, no mic / music)")
 	for i in _main._effects.size():
 		var fx: Dictionary = _main._effects[i]
+		if fx.get("hidden", false):
+			print("%s: hidden, not checked" % fx.name)
+			continue
 		var history: bool = fx.get("history", false) or fx.get("slices", false)
 		_main._set_effect(i)
 		_main._manual_intensity = 1.0

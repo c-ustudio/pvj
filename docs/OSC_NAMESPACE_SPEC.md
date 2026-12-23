@@ -85,6 +85,12 @@ speaking tomorrow's namespace at yesterday's build must not spam.
 ## 4. Reserved (designed now, built later)
 
 - `/pvj/fx/...` — effect select/intensity (the FX fader + slot system).
+  No address selects an effect yet (only `/pvj/fx/ascii/text` turns one on);
+  a guess such as `/pvj/fx/rgb_shift` is dropped like any unknown address.
+  ⚠️ **RGB Shift is hidden** since 2026-12-23 (1.0): the app can't choose it,
+  and saved work that has it on loads as Off. It keeps its number (1) in the
+  effect list, so an address that takes a number must go through `_set_effect`,
+  which turns a hidden effect into Off.
 - `/pvj/warp/...`, `/pvj/mask/...` — the mapping surface
   (`INTERCHANGE_SPEC.md` §1's export is the sibling of this).
 - **Outbound (`/pvj/out/...`)** — ✅ **BUILT 2026-08-20** (v1): phone →

@@ -1212,7 +1212,10 @@ func _ready() -> void:
 
 	_effects = [
 		{"name": "Off", "shader": null},
-		{"name": "RGB Shift", "shader": preload("res://shaders/rgb_shift.gdshader")},
+		# "hidden": nothing in the app can choose it, and saved work that has it on
+		# loads as Off. The entry stays, or every saved effect number would shift.
+		# (RGB Shift is a weaker Chroma: rework it or remove it after 1.0.)
+		{"name": "RGB Shift", "shader": preload("res://shaders/rgb_shift.gdshader"), "hidden": true},
 		{"name": "Kaleidoscope", "shader": preload("res://shaders/kaleidoscope.gdshader")},
 		{"name": "Feedback", "shader": preload("res://shaders/feedback.gdshader")},
 		{"name": "Pixelate", "shader": preload("res://shaders/pixelate.gdshader")},
@@ -5727,7 +5730,7 @@ func _apply_bpm_text(text: String) -> void:
 # --- Effects -------------------------------------------------------------
 
 func _cycle_effect() -> void:
-	_effect_index = (_effect_index + 1) % _effects.size()
+	_effect_index = RegionCompositor.next_shown(_effects, _effect_index)
 	_apply_effect()
 
 
@@ -6782,6 +6785,7 @@ func _build_fx_panel() -> void:
 	for i in _effects.size():
 		var idx := i
 		_fx_buttons.append(_add_button_row(str(_effects[idx].name), func(): _set_effect(idx)))
+		_fx_buttons[i].visible = not _effects[i].get("hidden", false)
 	_update_fx_buttons()
 
 	_add_collapsible("EFFECT SETTINGS", false, sections)
@@ -6817,7 +6821,7 @@ func _scroll_fx_to_active() -> void:
 
 
 func _set_effect(i: int) -> void:
-	_effect_index = clampi(i, 0, _effects.size() - 1)
+	_effect_index = RegionCompositor.shown(_effects, clampi(i, 0, _effects.size() - 1))
 	_apply_effect()
 
 
@@ -12108,7 +12112,8 @@ func _load_settings() -> void:
 		return   # first run — keep defaults
 	_mode = clampi(int(cfg.get_value("deck", "mode", _mode)), 0, MODE_NAMES.size() - 1)
 	BeatClock.set_bpm(float(cfg.get_value("deck", "bpm", BeatClock.bpm)))   # setter clamps
-	_effect_index = clampi(int(cfg.get_value("deck", "effect", _effect_index)), 0, _effects.size() - 1)
+	_effect_index = RegionCompositor.shown(_effects,
+		clampi(int(cfg.get_value("deck", "effect", _effect_index)), 0, _effects.size() - 1))
 	_saved_clip_index = maxi(0, int(cfg.get_value("deck", "clip", 0)))
 	_saved_clip_key = str(cfg.get_value("deck", "clip_key", ""))
 	_audio_switch_enabled = bool(cfg.get_value("deck", "audio_switch", _audio_switch_enabled))
