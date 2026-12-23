@@ -12,13 +12,13 @@ PVJ does not collect, store on our servers, share or sell any personal informati
 
 **Camera.** PVJ asks for the camera only when you choose a feature that uses it: playing the live camera as a video source, or using the camera to fit the projected picture to a wall. Camera images are processed on your phone, in the moment. They are not saved unless you record your set (see Recordings), and they are never sent anywhere.
 
-**Microphone.** PVJ asks for the microphone only when you turn on a feature that listens to sound: audio-reactive effects, tempo detection, or recording your set with sound. Sound is analysed on your phone, in the moment, to make the picture react to music. It is not saved unless you record your set with audio on, and it is never sent anywhere.
+**Microphone.** PVJ uses the microphone only on your phone, to make the picture follow the sound: effects, clip changes, playback speed, beat flips and finding the tempo. It is off until you turn it on in MODE ▸ AUDIO INPUT, the only place the app asks for it. From then on it listens while the app is open; you can take the permission back in Android's settings at any time. The sound is analysed in the moment. It is not recorded or stored, with one exception: if you record your set while REC AUDIO is on (LIB ▸ OUTPUT; it is on unless you switch it off), the sound goes into that video file on your phone. The app never sends it anywhere.
 
 **Your video clips and images.** PVJ can read only the files, folders and zip files you pick with Android's file picker, at the moment you pick them. It does not have access to the rest of your storage and keeps no lasting access to what you picked. Clips and mask images you pick are copied into the app's own storage on your phone so they can be played; the originals are not changed. (If you linked a clips folder in an earlier test version of PVJ, the app keeps reading that folder until you copy its clips into PVJ, and then gives that access back.)
 
 **Setup files.** If you use SAVE SETUP, PVJ writes one zip file with your settings, sequences, masks and mask images to the place you pick with Android's file picker. It contains no clips and no personal information, and it stays where you put it until you delete it. RESTORE SETUP reads such a file back.
 
-**Recordings.** If you record your set, the recording is saved as a video file on your phone, in Movies/PVJ Recordings. It stays there until you delete it. If you choose to share a recording, Android hands the file to the app you pick; what that app does with it is covered by that app's own policy.
+**Recordings.** If you record your set, the recording is saved as a video file on your phone, with the microphone's sound if the microphone and REC AUDIO are on, in Movies/PVJ Recordings. It stays there until you delete it. If you choose to share a recording, Android hands the file to the app you pick; what that app does with it is covered by that app's own policy.
 
 **Settings.** Your settings (tempo, effects, warps, masks, sequences) are stored on your phone, in the app's own storage.
 
