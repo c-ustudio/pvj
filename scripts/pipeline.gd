@@ -462,7 +462,7 @@ var _status_token: int = 0
 
 # --- Audio reactivity ----------------------------------------------------
 # Shader intensity = base + level * amount, driven by GlobalBus.
-@export var audio_base: float = 0.15    ## intensity floor with no audio
+@export var audio_base: float = 0.15    ## intensity floor in a quiet room (no mic: 1.0, _deck_intensity)
 @export var audio_amount: float = 1.6   ## how hard the level pushes intensity
 var _meter: M8Meter                     ## on-screen level meter, M8 mixer style (vertical segments)
 
@@ -1824,8 +1824,24 @@ func _deck_intensity() -> float:
 	if not _mod_enabled:
 		# The original expression, literally. This is what makes "matrix off is
 		# bit-identical to fabcbaf" a fact rather than an intention.
-		return audio_base + GlobalBus.level * audio_amount
+		# (Without a mic there is no level to follow, ever: the whole effect.
+		# audio_base alone, 15 %, looked like dead effects on every new install.)
+		return audio_base + GlobalBus.level * audio_amount if GlobalBus.mic_active else 1.0
+	if not GlobalBus.mic_active and _mod_intensity_needs_mic():
+		return maxf(_mod_sum(), 1.0)
 	return _mod_sum()
+
+
+## True when the matrix moves INTENSITY with the mic and with nothing else.
+func _mod_intensity_needs_mic() -> bool:
+	var needs := false
+	for s: Dictionary in _mod_slots:
+		if int(s["src"]) == ModSource.NONE or int(s.get("dst", ModTarget.INTENSITY)) != ModTarget.INTENSITY:
+			continue
+		if not int(s["src"]) in MIC_SOURCES:
+			return false
+		needs = true
+	return needs
 
 
 ## An eight-step bar for the meter row.
@@ -2077,14 +2093,17 @@ func _apply_mod_recipe(i: int) -> void:
 	_flash_status("MOD: %s" % str(MOD_RECIPES[i][0]))
 
 
+const MIC_SOURCES := [ModSource.LEVEL, ModSource.PULSE, ModSource.LOW, ModSource.MID, ModSource.HIGH,
+	ModSource.HIT, ModSource.BRIGHT]
+
+
 ## The matrix is on and a slot listens to the room: ask for the mic here, where
 ## it is used (never at launch). Silent when it is already live.
 func _mod_ask_mic() -> void:
 	if not _mod_enabled or GlobalBus.mic_active:
 		return
 	for s: Dictionary in _mod_slots:
-		if int(s["src"]) in [ModSource.LEVEL, ModSource.PULSE, ModSource.LOW,
-				ModSource.MID, ModSource.HIGH, ModSource.HIT, ModSource.BRIGHT]:
+		if int(s["src"]) in MIC_SOURCES:
 			_want_mic()
 			return
 
@@ -2444,7 +2463,7 @@ func _mic_label() -> String:
 func _on_mic_state_changed(active: bool) -> void:
 	if _btn_mic != null:
 		_btn_mic.text = _mic_label().to_upper()   # rows are built uppercase
-	_flash_status("MIC ON" if active else _mic_blocked_text())
+	_flash_status("MIC ON: EFFECTS FOLLOW THE SOUND" if active else _mic_blocked_text())
 
 
 func _learn_label() -> String:
@@ -6759,7 +6778,7 @@ func _build_fx_panel() -> void:
 	_fx_buttons.clear()
 	for i in _effects.size():
 		var idx := i
-		_fx_buttons.append(_add_button_row(str(_effects[idx].name), func(): _set_effect(idx)))
+		_fx_buttons.append(_add_button_row(str(_effects[idx].name), func(): _pick_effect(idx)))
 	_update_fx_buttons()
 
 	_add_collapsible("EFFECT SETTINGS", false, sections)
@@ -6792,6 +6811,14 @@ func _scroll_fx_to_active() -> void:
 	var sc := _fx_panel.get_child(0) as ScrollContainer
 	if sc != null:
 		sc.ensure_control_visible(row)
+
+
+## A tap in the FX list. Effects follow the sound, so this is where the mic is
+## asked for. Once refused, not again until the next start.
+func _pick_effect(i: int) -> void:
+	_set_effect(i)
+	if i > 0 and not GlobalBus.mic_active and not GlobalBus.mic_denied:
+		_want_mic()
 
 
 func _set_effect(i: int) -> void:

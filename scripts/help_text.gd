@@ -52,7 +52,7 @@ const CARDS := {
 	"LANE B/B PATTERN AUTO": ["B PATTERN AUTO", "Let the sequencer's B lane advance lane B's clips on its own clock."],
 	"LANE B/B BAR OFFSET": ["B BAR OFFSET", "Start lane B's pattern this many beats after lane A's, so the two lanes do not change on the same downbeat."],
 	"AUDIO INPUT": ["AUDIO INPUT", "The mic, and how a sound becomes a beat. Set GAIN so music sits around the top of the meter without pinning it, LEARN the floor with the room quiet, and leave the rest."],
-	"AUDIO INPUT/MIC:": ["MIC", "Whether the app is listening. Tap to allow the microphone — nothing audio-reactive works without it. BLOCKED means Android has stopped asking: allow it in the phone's settings, under apps, permissions."],
+	"AUDIO INPUT/MIC:": ["MIC", "Whether the app is listening. Tap to allow the microphone — nothing audio-reactive works without it, and effects run at full strength instead of following the sound. BLOCKED means Android has stopped asking: allow it in the phone's settings, under apps, permissions."],
 	"AUDIO INPUT/INPUT LEVEL": ["INPUT LEVEL", "What the mic hears, after gain. The border flashes on every onset the detector fires — if it flashes on the beat, everything else will follow it."],
 	"AUDIO INPUT/INPUT GAIN": ["INPUT GAIN", "How much the mic is turned up. Aim for music around three quarters of the meter. Too high pins it at the top and the detector goes deaf in loud passages."],
 	"AUDIO INPUT/NOISE FLOOR": ["NOISE FLOOR", "Sounds under this level are not onsets. Raise it if the deck cuts on a quiet room's noise; LEARN FLOOR sets it for you."],
