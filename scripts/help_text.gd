@@ -131,7 +131,7 @@ const CARDS := {
 	"OUTPUT/LIFE RULE:": ["LIFE RULE", "Which rule the game of life runs."],
 	"OUTPUT/LED SEND RATE": ["LED SEND RATE", "Frames a second sent to the panel. Lower if the network drops frames."],
 	"OUTPUT/REC SEGMENT": ["REC SEGMENT", "Minutes per file when recording. A long set becomes several files, none of them huge."],
-	"OUTPUT/REC AUDIO": ["REC AUDIO", "Record the phone's mic into the file as well as the picture."],
+	"OUTPUT/REC AUDIO": ["REC AUDIO", "Record the phone's mic into the file as well as the picture. Only with the mic on: MODE ▸ AUDIO INPUT."],
 	"VIDEO LINK": ["VIDEO LINK", "Two phones on one network: one sends its picture to the other, which can play it as lane B or as a layer. This phone is the sender or the receiver."],
 	"VIDEO LINK/VIDEO LINK": ["VIDEO LINK ON", "Join the link. What happens next depends on LINK ROLE."],
 	"VIDEO LINK/LINK ROLE:": ["LINK ROLE", "What this phone is on the link: the one sending its picture, or the one receiving."],
@@ -237,7 +237,7 @@ const TOUR := [
 	["WELCOME", "This is a VJ deck. The bar at the top is everything: PREV and NEXT cut clips, MODE is how they change on their own, FX puts an effect on the picture, LIB is your clips. Your clips folder is on the phone; LIB ▸ LOCAL FILES pulls videos in."],
 	["THE PROJECTOR", "Plug a projector into the phone with an HDMI cable and the deck's picture goes there while the controls stay here. WRP fits the picture to the wall — drag the corners, or press CAM and let the phone's camera work it out. MSK cuts the picture into regions."],
 	["PLAYING A SET", "LIB ▸ CLIP GRID shows every clip as a tile: tap one to play it, hold one and drop it on the strip below to queue it. The strip is the sequencer — press AUTO and it steps through the queue on the bar. A and B are two decks; arm B and the crossfader mixes between them. A three-finger tap anywhere opens PERFORM: just the queue and the crossfader, for the gig."],
-	["THE SOUND", "The phone's mic hears the room. TAP the beat to set the tempo, or tap the BPM number: the buttons there (IOI, COMB, PERC) each listen to the music and suggest a tempo, and you decide whether to take it. MODE ▸ AUDIO INPUT is the mic; MODE ▸ MOD MATRIX makes the sound move the picture — tap a recipe there to hear it; MODE ▸ BEAT FLIP mirrors the picture on the beat."],
+	["THE SOUND", "The phone's mic hears the room. TAP the beat to set the tempo, or tap the BPM number: the buttons there (IOI, COMB, PERC) each listen to the music and suggest a tempo, and you decide whether to take it. MODE ▸ AUDIO INPUT turns the mic on; MODE ▸ MOD MATRIX makes the sound move the picture — tap a recipe there to hear it; MODE ▸ BEAT FLIP mirrors the picture on the beat."],
 	["HELP IS UNDER YOUR FINGER", "Hold any control for half a second and a card like this one says what it does. MODE ▸ HELP brings this tour back. Now go and make a picture."],
 ]
 

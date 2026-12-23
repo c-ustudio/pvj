@@ -9,7 +9,9 @@ extends SceneTree
 ##   2. With the mic allowed it listens from the start. Nothing is muted but the
 ##      mic's own bus (or the room would come back out of the speaker).
 ##   3. With the mic NOT allowed (a new install; an update keeps the "no") the
-##      effects still show at half strength or more, and choosing one asks for it.
+##      effects still show at half strength or more. Android's dialog covers the
+##      controls, so only MODE ▸ AUDIO INPUT opens it: every other control that
+##      wants the mic says where to turn it on.
 ##
 ## Run it with its own user:// (APPDATA): it writes settings.
 
@@ -28,6 +30,16 @@ func _ok(cond: bool, what: String, detail: String = "") -> void:
 	_checks += 1
 	_fails += 0 if cond else 1
 	print("%s  %s%s" % ["ok  " if cond else "FAIL", what, "  — " + detail if detail != "" else ""])
+
+
+## The switch of the row called `row`.
+func _toggle(main: Node, row: String) -> CheckButton:
+	for l: Label in main.find_children("*", "Label", true, false):
+		if l.text == row:
+			for c in l.get_parent().get_children():
+				if c is CheckButton:
+					return c
+	return null
 
 
 func _run() -> void:
@@ -66,9 +78,39 @@ func _run() -> void:
 	bus.level = 0.0
 	_ok(main._deck_intensity() >= 0.5, "mic not allowed: the effects still show", "strength %.2f of 1" % main._deck_intensity())
 	_ok(main._mic_label().contains("OFF"), "mic not allowed: MODE ▸ AUDIO INPUT says OFF", main._mic_label())
-	main._fx_buttons[1].pressed.emit()   # a hand on FX, not OSC: only a hand can answer
-	_ok(bus.mic_active, "mic not allowed: choosing an effect in FX asks for it")
-	_ok("EFFECTS FOLLOW THE SOUND" in main.status.text, "…and the status line says effects follow the sound now")
+	bus.test_no_permission = true
+	for b: Button in main._fx_buttons:
+		b.pressed.emit()
+	_ok(bus.mic_asks == 0 and main._effect_index == main._effects.size() - 1, "a tap on any effect picks it and asks nothing", "%d asks" % bus.mic_asks)
+	main._set_effect(1)
+	for row: String in ["AUDIO-SWITCH ON", "AUDIO SPEED ON", "MATRIX ON"]:
+		var t := _toggle(main, row)
+		if t != null:
+			t.set_pressed_no_signal(false)
+			main.status.text = ""
+			t.button_pressed = true
+		_ok(t != null and bus.mic_asks == 0 and main.status.text == main.MIC_OFF_TEXT, row + ": no dialog, says where the mic is", main.status.text)
+		if t != null:
+			t.button_pressed = false
+	main._apply_mod_recipe(1)
+	_ok(bus.mic_asks == 0 and main._mod_enabled, "a MOD MATRIX recipe: no dialog")
+	var dlg: Node = load("res://scripts/m8_dialog.gd").new() if ResourceLoader.exists("res://scripts/m8_dialog.gd") else null
+	if dlg != null:
+		root.add_child(dlg)
+		main._detect_bpm_into(dlg, "IOI")
+		dlg.queue_free()
+	_ok(dlg != null and bus.mic_asks == 0, "BPM detect: no dialog")
+	# REC needs Android's recorder, so read the code: who may open the dialog.
+	var src := FileAccess.get_file_as_string("res://scripts/pipeline.gd")
+	_ok(src.count("_want_mic(true)") == 2 and src.count("request_mic(") == 2 and src.count("request_mic(ask)") == 1
+		and src.count("GlobalBus.request_mic()") == 1, "only the Mic row and LEARN FLOOR can open it (REC can't)")
+	main._btn_mic.pressed.emit()
+	_ok(bus.mic_asks == 1, "MODE ▸ AUDIO INPUT ▸ MIC asks")
+	main._learn_btn.pressed.emit()
+	_ok(bus.mic_asks == 2, "MODE ▸ AUDIO INPUT ▸ LEARN FLOOR asks")
+	bus.test_no_permission = false
+	main._btn_mic.pressed.emit()
+	_ok(bus.mic_active and "EFFECTS FOLLOW THE SOUND" in main.status.text, "allowed there: the mic is on, and the status line says what follows")
 	bus.mic_active = false
 	main._mod_enabled = true
 	main._mod_init_defaults()

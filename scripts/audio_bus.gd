@@ -94,6 +94,8 @@ var mic_active: bool = false
 ## True after the performer refused RECORD_AUDIO. Android stops showing the
 ## dialog after the second refusal, so the UI must point at system settings.
 var mic_denied: bool = false
+var mic_asks: int = 0                  ## times Android's dialog was asked for
+var test_no_permission: bool = false   ## verify_audio_start: a phone that never allowed it
 
 const MIC_PERMISSION := "android.permission.RECORD_AUDIO"
 ## While true, every drained buffer is also emitted as `pcm_captured`.
@@ -181,15 +183,17 @@ func _setup_mic() -> void:
 	# ⚠️ NEVER ask at launch (Play policy + the brief: permissions in context).
 	# Godot's Android driver shows the RECORD_AUDIO dialog the moment input
 	# starts, so the stream only starts here when the grant already exists — a
-	# returning user keeps instant reactivity; a new one is asked by the first
-	# feature that needs the mic (request_mic()).
+	# returning user keeps instant reactivity; a new one turns the mic on in
+	# MODE ▸ AUDIO INPUT (request_mic()).
 	if _mic_permitted():
 		_start_mic()
 	else:
-		print("[GlobalBus] mic idle — RECORD_AUDIO not granted; asked for in context")
+		print("[GlobalBus] mic idle — RECORD_AUDIO not granted; MODE ▸ AUDIO INPUT asks")
 
 
 func _mic_permitted() -> bool:
+	if test_no_permission:
+		return false
 	return OS.get_name() != "Android" or OS.get_granted_permissions().has(MIC_PERMISSION)
 
 
@@ -204,11 +208,10 @@ func _start_mic() -> void:
 	mic_state_changed.emit(true)
 
 
-## Ask for the mic IN CONTEXT — called by the feature the performer just used
-## (audio switch, DETECT, LEARN FLOOR, REC with audio, the Mic row). True if the
-## mic is live now; false while the dialog is up (the answer arrives as
-## mic_state_changed) or when input is disabled in the project.
-func request_mic() -> bool:
+## True if the mic is live now. Android's dialog covers the controls, so it only
+## comes up with `ask`, and only MODE ▸ AUDIO INPUT passes that: nothing used
+## mid-show may open it. The answer arrives as mic_state_changed.
+func request_mic(ask: bool = false) -> bool:
 	if mic_active:
 		return true
 	if _player == null:
@@ -216,7 +219,9 @@ func request_mic() -> bool:
 	if _mic_permitted():
 		_start_mic()
 		return mic_active
-	OS.request_permission(MIC_PERMISSION)
+	if ask:
+		mic_asks += 1
+		OS.request_permission(MIC_PERMISSION)
 	return false
 
 

@@ -1365,8 +1365,7 @@ func _ready() -> void:
 
 	# Live camera source — revert to video if the feed can't be acquired.
 	camera_engine.camera_failed.connect(_on_camera_failed)
-	# The mic is asked for in context (GlobalBus.request_mic); its answer
-	# arrives here, whichever feature asked.
+	# The answer to MODE ▸ AUDIO INPUT asking for the mic.
 	GlobalBus.mic_state_changed.connect(_on_mic_state_changed)
 
 	# Wire the chain. The quad fills the fixed OutputWorld, not the phone window.
@@ -1860,7 +1859,7 @@ func _build_mod_matrix_section(sections: Array) -> void:
 	_mod_on_toggle = _add_toggle_row("Matrix on", _mod_enabled, func(on: bool):
 		_mod_enabled = on
 		_settings_dirty = true
-		_mod_ask_mic())
+		_mod_want_mic())
 	# The mid-set knob: every slot's depth at once.
 	_mod_master_slider = _add_slider_row("Amount", 0.0, 1.0, 0.01, _mod_master, "", func(v: float):
 		_mod_master = v
@@ -2089,17 +2088,16 @@ func _apply_mod_recipe(i: int) -> void:
 	_mod_enabled = not rows.is_empty()
 	_refresh_mod_rows()
 	_settings_dirty = true
-	_mod_ask_mic()
 	_flash_status("MOD: %s" % str(MOD_RECIPES[i][0]))
+	_mod_want_mic()
 
 
 const MIC_SOURCES := [ModSource.LEVEL, ModSource.PULSE, ModSource.LOW, ModSource.MID, ModSource.HIGH,
 	ModSource.HIT, ModSource.BRIGHT]
 
 
-## The matrix is on and a slot listens to the room: ask for the mic here, where
-## it is used (never at launch). Silent when it is already live.
-func _mod_ask_mic() -> void:
+## The matrix is on and a slot listens to the room: say so when the mic is off.
+func _mod_want_mic() -> void:
 	if not _mod_enabled or GlobalBus.mic_active:
 		return
 	for s: Dictionary in _mod_slots:
@@ -2440,14 +2438,20 @@ func _set_audio_floor(v: float) -> void:
 	GlobalBus.beat_min_level = _audio_floor
 
 
-## Ask for the mic on behalf of the feature the performer just touched. True if
-## it is live now; otherwise the status line says what happens next.
-func _want_mic() -> bool:
-	if GlobalBus.request_mic():
+## The feature the performer just touched needs the mic. True if it is live;
+## otherwise the status line says where to turn it on. Only the rows of MODE ▸
+## AUDIO INPUT `ask`: Android's dialog would cover the controls mid-show.
+func _want_mic(ask: bool = false) -> bool:
+	if GlobalBus.request_mic(ask):
 		return true
-	_flash_status(_mic_blocked_text() if GlobalBus.mic_denied
-		else "ALLOW THE MICROPHONE TO USE AUDIO FEATURES")
+	if GlobalBus.mic_denied:
+		_flash_status(_mic_blocked_text())
+	else:
+		_flash_status("ALLOW THE MICROPHONE TO USE AUDIO FEATURES" if ask else MIC_OFF_TEXT)
 	return false
+
+
+const MIC_OFF_TEXT := "MIC IS OFF — TURN IT ON IN MODE ▸ AUDIO INPUT"
 
 
 func _mic_blocked_text() -> String:
@@ -2476,7 +2480,7 @@ func _toggle_learn_floor() -> void:
 		_end_learn_floor("LEARN CANCELLED")
 		return
 	if not GlobalBus.mic_active:
-		if not _want_mic():
+		if not _want_mic(true):
 			return
 	_learn_left = LEARN_SEC
 	_learn_samples = PackedFloat32Array()
@@ -3275,9 +3279,7 @@ func _rec_start() -> void:
 		_flash_status("NO SPACE TO RECORD — %d MB FREE" % free)
 		return
 	# No mic, no audio track — asking for one the capture bus can never feed
-	# would make the muxer wait on a format that never arrives. Asking for the
-	# mic HERE is the in-context moment; this take is video-only either way
-	# (the grant is async), the next one has sound.
+	# would make the muxer wait on a format that never arrives.
 	if _rec_audio and not GlobalBus.mic_active:
 		GlobalBus.request_mic()
 	_rec_audio_wanted = _rec_audio and GlobalBus.mic_active
@@ -3300,9 +3302,10 @@ func _rec_start() -> void:
 	_rec_rate_mb_min = REC_SEED_MB_PER_MIN
 	if _rec_audio_wanted:
 		GlobalBus.begin_pcm_capture()
-	elif _rec_audio:
-		_flash_status("REC — NO MIC, VIDEO ONLY")
-	_flash_status("REC — %s" % _rec_remaining_text())
+	if _rec_audio and not _rec_audio_wanted:
+		_flash_status("REC, NO SOUND: " + (_mic_blocked_text() if GlobalBus.mic_denied else MIC_OFF_TEXT), 5.0)
+	else:
+		_flash_status("REC — %s" % _rec_remaining_text())
 	# The recorder reads OutputWorld's GL name, and that handle is only valid
 	# after a drawn frame. With DUAL·TEX off nothing else would ever send it.
 	_rec_send_texture()
@@ -5633,7 +5636,7 @@ func _prompt_bpm() -> void:
 func _detect_bpm_into(dlg: M8Dialog, which: String) -> void:
 	if not GlobalBus.mic_active:
 		_want_mic()
-		dlg.set_body("DETECT LISTENS TO THE ROOM — ALLOW THE MIC, PLAY MUSIC 20 S, TAP AGAIN"
+		dlg.set_body("DETECT LISTENS TO THE ROOM — TURN THE MIC ON IN MODE ▸ AUDIO INPUT, PLAY MUSIC 20 S, TAP AGAIN"
 			if not GlobalBus.mic_denied else _mic_blocked_text())
 		return
 	# ⚠️ Log ALL THREE on every press regardless of which was tapped: one press then
@@ -6778,7 +6781,7 @@ func _build_fx_panel() -> void:
 	_fx_buttons.clear()
 	for i in _effects.size():
 		var idx := i
-		_fx_buttons.append(_add_button_row(str(_effects[idx].name), func(): _pick_effect(idx)))
+		_fx_buttons.append(_add_button_row(str(_effects[idx].name), func(): _set_effect(idx)))
 	_update_fx_buttons()
 
 	_add_collapsible("EFFECT SETTINGS", false, sections)
@@ -6811,14 +6814,6 @@ func _scroll_fx_to_active() -> void:
 	var sc := _fx_panel.get_child(0) as ScrollContainer
 	if sc != null:
 		sc.ensure_control_visible(row)
-
-
-## A tap in the FX list. Effects follow the sound, so this is where the mic is
-## asked for. Once refused, not again until the next start.
-func _pick_effect(i: int) -> void:
-	_set_effect(i)
-	if i > 0 and not GlobalBus.mic_active and not GlobalBus.mic_denied:
-		_want_mic()
 
 
 func _set_effect(i: int) -> void:
@@ -7535,7 +7530,7 @@ func _build_mode_panel() -> void:
 	_add_collapsible("AUDIO INPUT", false, sections)
 	# FIRST row: the mic is never requested at launch, so this is where a new
 	# performer turns it on — and where a refusal is explained.
-	_btn_mic = _add_button_row(_mic_label(), func(): _want_mic())
+	_btn_mic = _add_button_row(_mic_label(), func(): _want_mic(true))
 	# The meter goes FIRST: every slider under it is set by watching this, so it has
 	# to be on screen at the same time as the control being dragged.
 	_add_scope_row("Input level")
