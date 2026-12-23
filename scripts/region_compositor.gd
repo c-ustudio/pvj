@@ -170,6 +170,24 @@ func set_points(i: int, points: PackedVector2Array) -> void:
 	_apply_points(_regions[i])
 
 
+## `i`, or 0 (Off) when that effect is hidden: see _effects in pipeline.gd.
+static func shown(effects: Array, i: int) -> int:
+	return 0 if i >= 0 and i < effects.size() and effects[i].get("hidden", false) else i
+
+
+## The effect after `i`, round to Off, past the hidden ones.
+static func next_shown(effects: Array, i: int) -> int:
+	for step in effects.size():
+		i = (i + 1) % effects.size()
+		if not effects[i].get("hidden", false):
+			break
+	return i
+
+
+func next_effect(i: int) -> int:
+	return next_shown(_effects, i)
+
+
 func get_effect(i: int) -> int:
 	if i < 0 or i >= _regions.size():
 		return 0
@@ -179,7 +197,7 @@ func get_effect(i: int) -> int:
 func set_effect(i: int, effect_index: int) -> void:
 	if i < 0 or i >= _regions.size():
 		return
-	_regions[i]["effect"] = effect_index
+	_regions[i]["effect"] = shown(_effects, effect_index)
 	_apply_effect(_regions[i])
 	changed.emit()
 

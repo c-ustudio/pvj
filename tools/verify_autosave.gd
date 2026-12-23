@@ -30,7 +30,6 @@ const FILES := ["settings.cfg", "playlist.cfg", "sequence.tres", "sequence_b.tre
 	"warp.cfg", "calibration.cfg", "phone.cfg"]
 ## Effect → its _add_shader_slider rows: uniform → a value away from the default.
 const FX := {
-	"RGB Shift": {"amount": 0.031},
 	"Kaleidoscope": {"segments": 11.0},
 	"Feedback": {"zoom": 0.12, "rotation": 0.215, "decay": 0.67},
 	"Pixelate": {"coarse_blocks": 41.0},

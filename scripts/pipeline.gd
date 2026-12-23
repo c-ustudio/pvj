@@ -462,7 +462,7 @@ var _status_token: int = 0
 
 # --- Audio reactivity ----------------------------------------------------
 # Shader intensity = base + level * amount, driven by GlobalBus.
-@export var audio_base: float = 0.15    ## intensity floor with no audio
+@export var audio_base: float = 0.15    ## intensity floor in a quiet room (no mic: 1.0, _deck_intensity)
 @export var audio_amount: float = 1.6   ## how hard the level pushes intensity
 var _meter: M8Meter                     ## on-screen level meter, M8 mixer style (vertical segments)
 
@@ -1212,7 +1212,10 @@ func _ready() -> void:
 
 	_effects = [
 		{"name": "Off", "shader": null},
-		{"name": "RGB Shift", "shader": preload("res://shaders/rgb_shift.gdshader")},
+		# "hidden": nothing in the app can choose it, and saved work that has it on
+		# loads as Off. The entry stays, or every saved effect number would shift.
+		# (RGB Shift is a weaker Chroma: rework it or remove it after 1.0.)
+		{"name": "RGB Shift", "shader": preload("res://shaders/rgb_shift.gdshader"), "hidden": true},
 		{"name": "Kaleidoscope", "shader": preload("res://shaders/kaleidoscope.gdshader")},
 		{"name": "Feedback", "shader": preload("res://shaders/feedback.gdshader")},
 		{"name": "Pixelate", "shader": preload("res://shaders/pixelate.gdshader")},
@@ -1365,8 +1368,7 @@ func _ready() -> void:
 
 	# Live camera source — revert to video if the feed can't be acquired.
 	camera_engine.camera_failed.connect(_on_camera_failed)
-	# The mic is asked for in context (GlobalBus.request_mic); its answer
-	# arrives here, whichever feature asked.
+	# The answer to MODE ▸ AUDIO INPUT asking for the mic.
 	GlobalBus.mic_state_changed.connect(_on_mic_state_changed)
 
 	# Wire the chain. The quad fills the fixed OutputWorld, not the phone window.
@@ -1824,8 +1826,24 @@ func _deck_intensity() -> float:
 	if not _mod_enabled:
 		# The original expression, literally. This is what makes "matrix off is
 		# bit-identical to fabcbaf" a fact rather than an intention.
-		return audio_base + GlobalBus.level * audio_amount
+		# (Without a mic there is no level to follow, ever: the whole effect.
+		# audio_base alone, 15 %, looked like dead effects on every new install.)
+		return audio_base + GlobalBus.level * audio_amount if GlobalBus.mic_active else 1.0
+	if not GlobalBus.mic_active and _mod_intensity_needs_mic():
+		return maxf(_mod_sum(), 1.0)
 	return _mod_sum()
+
+
+## True when the matrix moves INTENSITY with the mic and with nothing else.
+func _mod_intensity_needs_mic() -> bool:
+	var needs := false
+	for s: Dictionary in _mod_slots:
+		if int(s["src"]) == ModSource.NONE or int(s.get("dst", ModTarget.INTENSITY)) != ModTarget.INTENSITY:
+			continue
+		if not int(s["src"]) in MIC_SOURCES:
+			return false
+		needs = true
+	return needs
 
 
 ## An eight-step bar for the meter row.
@@ -1844,7 +1862,7 @@ func _build_mod_matrix_section(sections: Array) -> void:
 	_mod_on_toggle = _add_toggle_row("Matrix on", _mod_enabled, func(on: bool):
 		_mod_enabled = on
 		_settings_dirty = true
-		_mod_ask_mic())
+		_mod_want_mic())
 	# The mid-set knob: every slot's depth at once.
 	_mod_master_slider = _add_slider_row("Amount", 0.0, 1.0, 0.01, _mod_master, "", func(v: float):
 		_mod_master = v
@@ -2073,18 +2091,20 @@ func _apply_mod_recipe(i: int) -> void:
 	_mod_enabled = not rows.is_empty()
 	_refresh_mod_rows()
 	_settings_dirty = true
-	_mod_ask_mic()
 	_flash_status("MOD: %s" % str(MOD_RECIPES[i][0]))
+	_mod_want_mic()
 
 
-## The matrix is on and a slot listens to the room: ask for the mic here, where
-## it is used (never at launch). Silent when it is already live.
-func _mod_ask_mic() -> void:
+const MIC_SOURCES := [ModSource.LEVEL, ModSource.PULSE, ModSource.LOW, ModSource.MID, ModSource.HIGH,
+	ModSource.HIT, ModSource.BRIGHT]
+
+
+## The matrix is on and a slot listens to the room: say so when the mic is off.
+func _mod_want_mic() -> void:
 	if not _mod_enabled or GlobalBus.mic_active:
 		return
 	for s: Dictionary in _mod_slots:
-		if int(s["src"]) in [ModSource.LEVEL, ModSource.PULSE, ModSource.LOW,
-				ModSource.MID, ModSource.HIGH, ModSource.HIT, ModSource.BRIGHT]:
+		if int(s["src"]) in MIC_SOURCES:
 			_want_mic()
 			return
 
@@ -2421,14 +2441,20 @@ func _set_audio_floor(v: float) -> void:
 	GlobalBus.beat_min_level = _audio_floor
 
 
-## Ask for the mic on behalf of the feature the performer just touched. True if
-## it is live now; otherwise the status line says what happens next.
-func _want_mic() -> bool:
-	if GlobalBus.request_mic():
+## The feature the performer just touched needs the mic. True if it is live;
+## otherwise the status line says where to turn it on. Only the rows of MODE ▸
+## AUDIO INPUT `ask`: Android's dialog would cover the controls mid-show.
+func _want_mic(ask: bool = false) -> bool:
+	if GlobalBus.request_mic(ask):
 		return true
-	_flash_status(_mic_blocked_text() if GlobalBus.mic_denied
-		else "ALLOW THE MICROPHONE TO USE AUDIO FEATURES")
+	if GlobalBus.mic_denied:
+		_flash_status(_mic_blocked_text())
+	else:
+		_flash_status("ALLOW THE MICROPHONE TO USE AUDIO FEATURES" if ask else MIC_OFF_TEXT)
 	return false
+
+
+const MIC_OFF_TEXT := "MIC IS OFF — TURN IT ON IN MODE ▸ AUDIO INPUT"
 
 
 func _mic_blocked_text() -> String:
@@ -2444,7 +2470,7 @@ func _mic_label() -> String:
 func _on_mic_state_changed(active: bool) -> void:
 	if _btn_mic != null:
 		_btn_mic.text = _mic_label().to_upper()   # rows are built uppercase
-	_flash_status("MIC ON" if active else _mic_blocked_text())
+	_flash_status("MIC ON: EFFECTS FOLLOW THE SOUND" if active else _mic_blocked_text())
 
 
 func _learn_label() -> String:
@@ -2457,7 +2483,7 @@ func _toggle_learn_floor() -> void:
 		_end_learn_floor("LEARN CANCELLED")
 		return
 	if not GlobalBus.mic_active:
-		if not _want_mic():
+		if not _want_mic(true):
 			return
 	_learn_left = LEARN_SEC
 	_learn_samples = PackedFloat32Array()
@@ -3256,9 +3282,7 @@ func _rec_start() -> void:
 		_flash_status("NO SPACE TO RECORD — %d MB FREE" % free)
 		return
 	# No mic, no audio track — asking for one the capture bus can never feed
-	# would make the muxer wait on a format that never arrives. Asking for the
-	# mic HERE is the in-context moment; this take is video-only either way
-	# (the grant is async), the next one has sound.
+	# would make the muxer wait on a format that never arrives.
 	if _rec_audio and not GlobalBus.mic_active:
 		GlobalBus.request_mic()
 	_rec_audio_wanted = _rec_audio and GlobalBus.mic_active
@@ -3281,9 +3305,10 @@ func _rec_start() -> void:
 	_rec_rate_mb_min = REC_SEED_MB_PER_MIN
 	if _rec_audio_wanted:
 		GlobalBus.begin_pcm_capture()
-	elif _rec_audio:
-		_flash_status("REC — NO MIC, VIDEO ONLY")
-	_flash_status("REC — %s" % _rec_remaining_text())
+	if _rec_audio and not _rec_audio_wanted:
+		_flash_status("REC, NO SOUND: " + (_mic_blocked_text() if GlobalBus.mic_denied else MIC_OFF_TEXT), 5.0)
+	else:
+		_flash_status("REC — %s" % _rec_remaining_text())
 	# The recorder reads OutputWorld's GL name, and that handle is only valid
 	# after a drawn frame. With DUAL·TEX off nothing else would ever send it.
 	_rec_send_texture()
@@ -5614,7 +5639,7 @@ func _prompt_bpm() -> void:
 func _detect_bpm_into(dlg: M8Dialog, which: String) -> void:
 	if not GlobalBus.mic_active:
 		_want_mic()
-		dlg.set_body("DETECT LISTENS TO THE ROOM — ALLOW THE MIC, PLAY MUSIC 20 S, TAP AGAIN"
+		dlg.set_body("DETECT LISTENS TO THE ROOM — TURN THE MIC ON IN MODE ▸ AUDIO INPUT, PLAY MUSIC 20 S, TAP AGAIN"
 			if not GlobalBus.mic_denied else _mic_blocked_text())
 		return
 	# ⚠️ Log ALL THREE on every press regardless of which was tapped: one press then
@@ -5705,7 +5730,7 @@ func _apply_bpm_text(text: String) -> void:
 # --- Effects -------------------------------------------------------------
 
 func _cycle_effect() -> void:
-	_effect_index = (_effect_index + 1) % _effects.size()
+	_effect_index = RegionCompositor.next_shown(_effects, _effect_index)
 	_apply_effect()
 
 
@@ -6760,6 +6785,7 @@ func _build_fx_panel() -> void:
 	for i in _effects.size():
 		var idx := i
 		_fx_buttons.append(_add_button_row(str(_effects[idx].name), func(): _set_effect(idx)))
+		_fx_buttons[i].visible = not _effects[i].get("hidden", false)
 	_update_fx_buttons()
 
 	_add_collapsible("EFFECT SETTINGS", false, sections)
@@ -6795,7 +6821,7 @@ func _scroll_fx_to_active() -> void:
 
 
 func _set_effect(i: int) -> void:
-	_effect_index = clampi(i, 0, _effects.size() - 1)
+	_effect_index = RegionCompositor.shown(_effects, clampi(i, 0, _effects.size() - 1))
 	_apply_effect()
 
 
@@ -7508,7 +7534,7 @@ func _build_mode_panel() -> void:
 	_add_collapsible("AUDIO INPUT", false, sections)
 	# FIRST row: the mic is never requested at launch, so this is where a new
 	# performer turns it on — and where a refusal is explained.
-	_btn_mic = _add_button_row(_mic_label(), func(): _want_mic())
+	_btn_mic = _add_button_row(_mic_label(), func(): _want_mic(true))
 	# The meter goes FIRST: every slider under it is set by watching this, so it has
 	# to be on screen at the same time as the control being dragged.
 	_add_scope_row("Input level")
@@ -12086,7 +12112,8 @@ func _load_settings() -> void:
 		return   # first run — keep defaults
 	_mode = clampi(int(cfg.get_value("deck", "mode", _mode)), 0, MODE_NAMES.size() - 1)
 	BeatClock.set_bpm(float(cfg.get_value("deck", "bpm", BeatClock.bpm)))   # setter clamps
-	_effect_index = clampi(int(cfg.get_value("deck", "effect", _effect_index)), 0, _effects.size() - 1)
+	_effect_index = RegionCompositor.shown(_effects,
+		clampi(int(cfg.get_value("deck", "effect", _effect_index)), 0, _effects.size() - 1))
 	_saved_clip_index = maxi(0, int(cfg.get_value("deck", "clip", 0)))
 	_saved_clip_key = str(cfg.get_value("deck", "clip_key", ""))
 	_audio_switch_enabled = bool(cfg.get_value("deck", "audio_switch", _audio_switch_enabled))

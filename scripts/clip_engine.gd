@@ -462,6 +462,10 @@ func _process(delta: float) -> void:
 
 # Warm whatever the current switch mode will ask for next.
 func _cue_next() -> void:
+	# A jump() is still opening its clip in the back decoder: cueing now would replace
+	# it, and the deck would cut to the wrong clip. Its own swap() cues the next one.
+	if _swap_when_ready and _cued_index >= 0:
+		return
 	var idx: int = next_live_index()
 	if next_index_provider.is_valid():
 		idx = int(next_index_provider.call())

@@ -953,7 +953,7 @@ func _start_draw() -> void:
 func _cycle_fx() -> void:
 	if _selected == -1 or effect_names.is_empty():
 		return
-	comp.set_effect(_selected, (comp.get_effect(_selected) + 1) % effect_names.size())
+	comp.set_effect(_selected, comp.next_effect(comp.get_effect(_selected)))
 	_update_fx_label()
 
 
